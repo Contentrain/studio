@@ -108,6 +108,33 @@ const VIEWS: Array<{ id: View, label: string }> = [
 const TOOL_CLASS = 'flex h-7 min-w-7 items-center justify-center rounded text-muted transition-colors hover:bg-secondary-200 hover:text-heading focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/50 dark:hover:bg-secondary-700 dark:hover:text-secondary-100'
 
 const fullscreen = ref(false)
+
+/**
+ * Paste from Word / Google Docs: convert the clipboard HTML to markdown
+ * (`htmlToMarkdown`) so headings, bold, lists and links survive. Plain
+ * text, code-editor HTML and structure-less HTML keep the browser's own
+ * plain-text paste. Inserted with `execCommand('insertText')` so Cmd+Z
+ * undoes the paste; `setRangeText` where that is unsupported.
+ */
+function onPaste(event: ClipboardEvent) {
+  const ta = textareaRef.value
+  if (!ta || disabled || event.target !== ta) return
+  const html = event.clipboardData?.getData('text/html') ?? ''
+  if (!shouldConvertHtml(html)) return
+  const converted = htmlToMarkdown(html)
+  if (!converted) return
+  const markdown = padBlockPaste(converted, ta.value.slice(0, ta.selectionStart), ta.value.slice(ta.selectionEnd))
+  event.preventDefault()
+  let inserted = false
+  try {
+    inserted = document.execCommand('insertText', false, markdown)
+  }
+  catch {
+    inserted = false
+  }
+  if (!inserted) ta.setRangeText(markdown, ta.selectionStart, ta.selectionEnd, 'end')
+  emit('update:modelValue', ta.value)
+}
 </script>
 
 <template>
@@ -212,6 +239,7 @@ const fullscreen = ref(false)
     <div
       class="flex min-h-0"
       :class="[fullscreen ? 'flex-1' : '', view === 'split' ? 'divide-x divide-secondary-200 dark:divide-secondary-800' : '']"
+      @paste="onPaste"
     >
       <textarea
         v-if="view !== 'preview'" ref="textareaRef" :value="modelValue" :placeholder="placeholder"
