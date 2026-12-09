@@ -4,6 +4,8 @@ import EntryStatusPicker from '../../../app/components/molecules/EntryStatusPick
 
 const ownerOrAdmin = vi.hoisted(() => ({ value: false }))
 mockNuxtImport('useWorkspaceRole', () => () => ({ isOwnerOrAdmin: computed(() => ownerOrAdmin.value) }))
+const refreshAfterWrite = vi.hoisted(() => vi.fn(async () => {}))
+mockNuxtImport('useContentRefresh', () => () => ({ refreshAfterWrite }))
 
 async function mount(props: { status: string | null, schedule?: Record<string, string> | null, [key: string]: unknown }, { owner = false } = {}) {
   ownerOrAdmin.value = owner
@@ -63,9 +65,31 @@ describe('EntryStatusPicker after a change', () => {
     await nextTick()
     expect(badgeText(wrapper)).toBe('draft')
 
+    refreshAfterWrite.mockClear()
     answer({ merged: true })
     await pending
-    expect(wrapper.emitted('saved')).toHaveLength(1)
+    expect(refreshAfterWrite).toHaveBeenCalledWith('w', 'p')
+    vi.unstubAllGlobals()
+  })
+
+  it('re-syncs the list even when the row was unmounted before the change answered', async () => {
+    // Staging repro: set to draft, back to the overview within about two
+    // seconds, open the model again — it said published until a full reload.
+    // The PATCH was still out when the row unmounted, and Vue drops the emits
+    // of an unmounted component, so the `saved` that drove the re-sync was lost.
+    let answer!: (v: unknown) => void
+    vi.stubGlobal('$fetch', vi.fn(() => new Promise((resolve) => {
+      answer = resolve
+    })))
+    const wrapper = await mountOwner('published')
+    refreshAfterWrite.mockClear()
+
+    const pending = (wrapper.vm as unknown as { setStatus: (s: string) => Promise<void> }).setStatus('draft')
+    wrapper.unmount()
+    answer({ merged: true })
+    await pending
+
+    expect(refreshAfterWrite).toHaveBeenCalledWith('w', 'p')
     vi.unstubAllGlobals()
   })
 

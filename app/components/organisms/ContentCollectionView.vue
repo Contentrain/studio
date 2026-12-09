@@ -450,7 +450,7 @@ function onFieldDragStart(e: DragEvent, entryId: string, fieldId: string, value:
             :schedule="(meta?.[String(entryId)] as ScheduleWindow | undefined)"
             :entry-id="String(entryId)"
             :workspace-id="workspaceId" :project-id="projectId" :model-id="modelId"
-            :locale="locale" :editable="editable" @saved="emit('saved')"
+            :locale="locale" :editable="editable"
           />
           <span class="shrink-0 font-mono text-[10px] text-disabled">
             {{ String(entryId).substring(0, 8) }}

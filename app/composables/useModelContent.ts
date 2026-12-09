@@ -23,6 +23,15 @@ interface ContentRequest {
  */
 let latestFetch = 0
 
+/**
+ * The re-sync a write started, while it is out. A model opened in that window
+ * (back to the overview and straight into the model again) reads after it:
+ * `invalidate` has already emptied the store, so reading now answers from
+ * whatever IndexedDB still holds, and nothing re-reads the model once the
+ * sync lands if it was closed meanwhile.
+ */
+let pendingResync: Promise<unknown> | null = null
+
 export function useModelContent() {
   const brain = useContentBrain()
 
@@ -44,6 +53,10 @@ export function useModelContent() {
     request.value = { workspaceId, projectId, modelId, locale }
     if (!rereadOpen) loading.value = true
     try {
+      if (pendingResync) {
+        await pendingResync.catch(() => {})
+        if (fetchId !== latestFetch) return
+      }
       const result = await brain.queryContent(modelId, locale)
       if (fetchId !== latestFetch) return
       content.value = result.data
@@ -99,6 +112,14 @@ export function useModelContent() {
     await fetchContent(open.workspaceId, open.projectId, open.modelId, open.locale)
   }
 
+  /** Hold model reads until this re-sync has settled. */
+  function holdReadsFor(resync: Promise<unknown>) {
+    pendingResync = resync
+    void resync.catch(() => {}).finally(() => {
+      if (pendingResync === resync) pendingResync = null
+    })
+  }
+
   function clearContent() {
     // A fetch still in flight is for what is being cleared; it must not land.
     latestFetch++
@@ -122,6 +143,7 @@ export function useModelContent() {
     fetchContent,
     followTreeChanges,
     refetchOpen,
+    holdReadsFor,
     clearContent,
     invalidateProjectContent,
   }

@@ -12,12 +12,15 @@ import { useModelContent } from '../../../app/composables/useModelContent'
  */
 const calls = vi.hoisted(() => [] as string[])
 const stored = vi.hoisted(() => ({ status: 'published' }))
+// Set by a test to hold the sync open, like a slow network.
+const syncGate = vi.hoisted(() => ({ wait: null as Promise<void> | null }))
 
 mockNuxtImport('useContentBrain', () => () => ({
   treeSha: ref<string | null>('tree-1'),
   invalidate: vi.fn(async () => { calls.push('invalidate') }),
   sync: vi.fn(async () => {
     calls.push('sync')
+    if (syncGate.wait) await syncGate.wait
     stored.status = 'draft'
   }),
   queryContent: vi.fn(async () => {
@@ -44,5 +47,33 @@ describe('useContentRefresh', () => {
     expect((model.meta.value as Record<string, { status: string }>).e1!.status).toBe('draft')
     // The list stays on screen while it is re-read.
     expect(loadingSeen).not.toContain(true)
+  })
+
+  it('a model reopened while the write\'s re-sync is out waits for what that sync brings', async () => {
+    stored.status = 'published'
+    useState('model-content').value = null
+    useState('model-content-request').value = null
+    const model = useModelContent()
+    await model.fetchContent('ws-1', 'project-1', 'posts', 'en')
+
+    let release!: () => void
+    syncGate.wait = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const refresh = useContentRefresh().refreshAfterWrite('ws-1', 'project-1')
+    await Promise.resolve()
+
+    // Back arrow, then the model again from the sidebar.
+    model.clearContent()
+    const reopen = model.fetchContent('ws-1', 'project-1', 'posts', 'en')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // It waits for the sync instead of showing the pre-write copy meanwhile.
+    expect(model.meta.value).toBeNull()
+
+    release()
+    syncGate.wait = null
+    await Promise.all([refresh, reopen])
+
+    expect((model.meta.value as Record<string, { status: string }>).e1!.status).toBe('draft')
   })
 })

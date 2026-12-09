@@ -74,7 +74,7 @@ export default defineEventHandler(async (event) => {
     merged = mergeResult.merged
     pullRequestUrl = mergeResult.pullRequestUrl
   }
-  invalidateBrainCache(projectId)
+  invalidateBrainCache(projectId, { afterWrite: merged })
 
   emitWebhookEvent(projectId, workspaceId, 'content.deleted', {
     models: [modelId],
