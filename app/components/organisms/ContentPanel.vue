@@ -285,6 +285,14 @@ function sendChatPrompt(text: string) {
   emit('sendChatPrompt', text)
 }
 
+// A status change or an entry save in a list re-syncs in place, as the
+// dictionary does: the user stays on the list and sees the change on it.
+// Sending them back to the overview left the list on the pre-write copy.
+const { refreshAfterWrite } = useContentRefresh()
+function refreshEntries() {
+  void refreshAfterWrite(props.workspaceId, props.projectId)
+}
+
 // ── New entry / delete model: direct, not through chat ─────
 // Both used to be chat prompts, so each click was a whole AI turn that
 // reserved credits — and once the credits ran out, the chat input locked and
@@ -745,7 +753,7 @@ provide(sendChatPromptKey, sendChatPrompt)
               :entries="(modelContent as Array<{ slug: string, frontmatter: Record<string, unknown>, body: string }>)"
               :meta="modelContentMeta"
               :workspace-id="workspaceId" :project-id="projectId" :model-id="activeModelId ?? undefined"
-              :locale="currentLocale" :editable="editable" @saved="emit('back')"
+              :locale="currentLocale" :editable="editable" @saved="refreshEntries"
             />
             <!-- Collection (object-map) -->
             <OrganismsContentCollectionView
@@ -753,14 +761,14 @@ provide(sendChatPromptKey, sendChatPrompt)
               :content="(modelContent as Record<string, Record<string, unknown>>)" :meta="modelContentMeta"
               :workspace-id="workspaceId" :project-id="projectId" :model-id="activeModelId ?? undefined"
               :locale="currentLocale" :editable="editable" :access-state="accessState"
-              @saved="emit('back')" @retry-access="retryAccess"
+              @saved="refreshEntries" @retry-access="retryAccess"
             />
             <!-- Collection (array) -->
             <OrganismsContentCollectionView
               v-else-if="Array.isArray(modelContent)"
               :content="arrayToObjectMap(modelContent as Record<string, unknown>[])" :workspace-id="workspaceId"
               :project-id="projectId" :model-id="activeModelId ?? undefined" :locale="currentLocale" :editable="editable"
-              :access-state="accessState" @saved="emit('back')" @retry-access="retryAccess"
+              :access-state="accessState" @saved="refreshEntries" @retry-access="retryAccess"
             />
             <!-- Singleton -->
             <OrganismsContentSingletonView
