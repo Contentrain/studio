@@ -78,6 +78,15 @@ const { isOwnerOrAdmin } = useWorkspaceRole()
 // and only learn at save time.
 /** Content of the open model: `save_content`, within `allowedModels`. */
 const editable = computed(() => canSaveContent(brain.access.value, props.activeModelId))
+/**
+ * Whether `access` is known yet. `editable` is false both while it loads and
+ * when the role has no write rights; the rows show the difference instead of
+ * silently dropping their actions, which read as "the editor locked".
+ */
+const accessState = computed(() => brain.accessState.value)
+function retryAccess() {
+  void brain.retrySync()
+}
 /** Vocabulary: `save_content`, project-wide. */
 const vocabularyEditable = computed(() => canSaveContent(brain.access.value))
 /** Model shape (add, delete, title field, form and comment settings) and moderation: owner/admin, as their routes and agent tools require. */
@@ -700,6 +709,18 @@ provide(sendChatPromptKey, sendChatPrompt)
 
         <!-- Content tab (default) -->
         <template v-else-if="modelSubTab === 'content' || !isCollection">
+          <!-- Sync failed before write access was known: say so and offer a
+               retry, rather than leave the rows looking locked. -->
+          <div
+            v-if="accessState === 'failed'" role="alert" data-testid="content-access-error"
+            class="mx-5 mt-4 flex items-center gap-3 rounded-lg border border-danger-200 bg-danger-50 px-3 py-2 text-sm text-danger-700 dark:border-danger-900 dark:bg-danger-950 dark:text-danger-300"
+          >
+            <span class="icon-[annon--alert-triangle] size-4 shrink-0" aria-hidden="true" />
+            <span class="min-w-0 flex-1">{{ t('content.access_load_error') }}</span>
+            <AtomsBaseButton size="sm" @click="retryAccess">
+              {{ t('chat.retry') }}
+            </AtomsBaseButton>
+          </div>
           <div v-if="modelContentLoading" class="space-y-3 p-5">
             <AtomsSkeleton v-for="i in 6" :key="i" variant="custom" class="h-12 w-full rounded-lg" />
           </div>
@@ -731,14 +752,15 @@ provide(sendChatPromptKey, sendChatPrompt)
               v-else-if="modelContentKind === 'collection' && typeof modelContent === 'object' && !Array.isArray(modelContent)"
               :content="(modelContent as Record<string, Record<string, unknown>>)" :meta="modelContentMeta"
               :workspace-id="workspaceId" :project-id="projectId" :model-id="activeModelId ?? undefined"
-              :locale="currentLocale" :editable="editable" @saved="emit('back')"
+              :locale="currentLocale" :editable="editable" :access-state="accessState"
+              @saved="emit('back')" @retry-access="retryAccess"
             />
             <!-- Collection (array) -->
             <OrganismsContentCollectionView
               v-else-if="Array.isArray(modelContent)"
               :content="arrayToObjectMap(modelContent as Record<string, unknown>[])" :workspace-id="workspaceId"
               :project-id="projectId" :model-id="activeModelId ?? undefined" :locale="currentLocale" :editable="editable"
-              @saved="emit('back')"
+              :access-state="accessState" @saved="emit('back')" @retry-access="retryAccess"
             />
             <!-- Singleton -->
             <OrganismsContentSingletonView

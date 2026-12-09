@@ -106,6 +106,32 @@ interface CachedSnapshot {
  */
 const WORKER_READY_TIMEOUT_MS = 10_000
 
+/**
+ * A failed sync retries itself, waiting 2s, 4s, then 8s. Until a sync answers,
+ * `access` is unknown and every write control is held back, so one transient
+ * failure (a deploy, a GitHub hiccup) used to leave the editor locked for the
+ * rest of the session.
+ */
+const SYNC_RETRY_BASE_MS = 2_000
+const SYNC_MAX_AUTO_RETRIES = 3
+let syncRetryTimer: ReturnType<typeof setTimeout> | null = null
+let syncRetryAttempt = 0
+let lastSyncTarget: { workspaceId: string, projectId: string } | null = null
+
+function clearSyncRetry() {
+  if (syncRetryTimer) clearTimeout(syncRetryTimer)
+  syncRetryTimer = null
+}
+
+/**
+ * Whether the caller's write access is known yet.
+ * - `loading`: no sync has answered for this project and none has failed —
+ *   write controls are not offered *yet*, which is not the same as "no".
+ * - `failed`: the sync failed before access was known; the panel offers Retry.
+ * - `ready`: `access` holds the answer; `canSaveContent` decides.
+ */
+export type BrainAccessState = 'loading' | 'failed' | 'ready'
+
 export function useContentBrain() {
   const treeSha = useState<string | null>('brain-tree-sha', () => null)
   const syncing = useState('brain-syncing', () => false)
@@ -121,8 +147,8 @@ export function useContentBrain() {
   const contentSummary = useState<Record<string, { count: number, locales: string[], kind: ModelKind }>>('brain-content-summary', () => ({}))
   const schemaValidation = useState<SchemaValidationResult | null>('brain-schema-validation', () => null)
   // What this user may write here. Per user, not per tree, so it never comes
-  // from IndexedDB: until a sync answers it is null and write controls stay
-  // hidden rather than flash up for a viewer.
+  // from IndexedDB: until a sync answers it is null and write controls wait
+  // (`accessState`) rather than flash up for a viewer.
   const access = useState<BrainSyncAccess | null>('brain-access', () => null)
 
   // --- Worker Lifecycle ---
@@ -191,6 +217,9 @@ export function useContentBrain() {
     sharedProjectId = null
     access.value = null
     networkApplied = false
+    clearSyncRetry()
+    syncRetryAttempt = 0
+    lastSyncTarget = null
     // A sync still in flight for this project will not report back (see
     // `sync`), so it must not leave the next project looking busy.
     syncing.value = false
@@ -290,7 +319,12 @@ export function useContentBrain() {
 
   // --- Sync ---
 
-  async function sync(workspaceId: string, projectId: string) {
+  async function sync(workspaceId: string, projectId: string, options: { retry?: boolean } = {}) {
+    // A sync started by a caller restarts the retry budget; only the scheduled
+    // retries below count against it.
+    clearSyncRetry()
+    if (!options.retry) syncRetryAttempt = 0
+    lastSyncTarget = { workspaceId, projectId }
     syncing.value = true
     syncError.value = null
 
@@ -351,6 +385,7 @@ export function useContentBrain() {
       treeSha.value = response.treeSha
       ready.value = true
       syncing.value = false
+      syncRetryAttempt = 0
     }
     catch {
       if (superseded()) return
@@ -358,11 +393,27 @@ export function useContentBrain() {
       syncError.value = t('content.sync_error')
       syncing.value = false
 
+      if (import.meta.client && syncRetryAttempt < SYNC_MAX_AUTO_RETRIES) {
+        const delay = SYNC_RETRY_BASE_MS * 2 ** syncRetryAttempt
+        syncRetryAttempt++
+        syncRetryTimer = setTimeout(() => {
+          syncRetryTimer = null
+          if (sharedProjectId !== projectId) return
+          void sync(workspaceId, projectId, { retry: true })
+        }, delay)
+      }
+
       // If brain sync fails, request snapshot from worker cache (if available)
       if (sharedWorker && sharedProjectId) {
         sharedWorker.postMessage({ type: 'getSnapshot', projectId: sharedProjectId })
       }
     }
+  }
+
+  /** The Retry action: sync the current project now, with a fresh retry budget. */
+  function retrySync() {
+    if (!lastSyncTarget) return Promise.resolve()
+    return sync(lastSyncTarget.workspaceId, lastSyncTarget.projectId)
   }
 
   async function invalidate(projectId: string) {
@@ -452,6 +503,10 @@ export function useContentBrain() {
    * found nothing when nothing was searched is worse than saying so.
    */
   const searchReady = computed(() => workerAvailable.value && ready.value)
+  const accessState = computed<BrainAccessState>(() => {
+    if (access.value) return 'ready'
+    return syncError.value && !syncing.value ? 'failed' : 'loading'
+  })
   const projectStats = computed(() => {
     const ctx = contentContext.value as { stats?: { models?: number, entries?: number, locales?: string[] } } | null
     if (!config.value) return null
@@ -478,6 +533,7 @@ export function useContentBrain() {
     contentSummary: readonly(contentSummary),
     schemaValidation: readonly(schemaValidation),
     access: readonly(access),
+    accessState,
     hasContentrain,
     projectStats,
 
@@ -485,6 +541,7 @@ export function useContentBrain() {
     initBrain,
     destroyBrain,
     sync,
+    retrySync,
     invalidate,
     queryContent,
     searchContent,

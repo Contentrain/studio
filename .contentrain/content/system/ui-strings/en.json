@@ -398,6 +398,8 @@
   "connected_apps.title": "Connected apps",
   "connected_apps.upgrade_cta": "Remote MCP connections are available on {plans}. Upgrade to connect Claude or ChatGPT.",
   "connected_apps.usage_this_month": "{count} calls this month",
+  "content.access_load_error": "Could not load your edit permissions. Content is shown read-only until it loads.",
+  "content.access_loading": "Loading permissions…",
   "content.add_entry": "Add entry",
   "content.add_entry_ai": "New entry with AI (uses AI credits)",
   "content.add_item": "Add item",
