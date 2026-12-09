@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.5.1
+
+[compare changes](https://github.com/Contentrain/studio/compare/v0.5.0...v0.5.1)
+
+### ⚠️ Upgrade notes
+
+No migrations, no new environment variables, no dependency changes. New UI strings ride in the `ui-strings` dictionary.
+
+### 🩹 Fixes
+
+- **editor:** formatting keeps the caret, the selection, the scroll position and undo; bold/italic never wrap edge whitespace or cross a blank line, so the delivered markdown always renders (no literal `**`); Cmd/Ctrl+B and Cmd/Ctrl+I (#555)
+- **content:** "New entry", "Delete entry", "Delete document" and "Delete model" go through the content routes, not an AI turn — no credits spent, and they keep working when AI credits run out; refused agent saves return field limits and fix hints so the model corrects them in the same turn (#558)
+- **content:** the editor no longer looks locked while permissions load or after a failed sync — a loading state, an inline retry and automatic retries; a failed brain-cache rebuild serves the previous copy marked stale (#556)
+- **content:** a status change or save refreshes the list in place; a change held for review shows as "review" (#559)
+- **migration-media:** apply the legacy-host spelling of old-site files (#548)
+
+### 🚀 Enhancements
+
+- **editor:** paste from Word and Google Docs keeps headings, bold, italics, lists and links (#557)
+
+### 📖 Documentation
+
+- **license:** Contentrain, Inc. (Delaware corporation), not Contentrain, LLC (#547)
+
 ## v0.5.0
 
 [compare changes](https://github.com/Contentrain/studio/compare/v0.4.23...v0.5.0)
