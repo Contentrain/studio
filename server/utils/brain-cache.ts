@@ -278,11 +278,21 @@ export async function getOrBuildBrainCache(
   }
 
   // Build fresh (pass previous brain for breaking change detection)
-  return dedupedBuild(projectId, async () => {
-    const entry = await buildBrainSnapshot(git, contentRoot, projectId, cached ?? null)
-    setBrainCache(projectId, entry)
-    return entry
-  })
+  try {
+    return await dedupedBuild(projectId, async () => {
+      const entry = await buildBrainSnapshot(git, contentRoot, projectId, cached ?? null)
+      setBrainCache(projectId, entry)
+      return entry
+    })
+  }
+  catch (error) {
+    // TTL rebuild failed: serve the previous copy, marked stale so the next
+    // access retries, like the two paths above. Failing here failed the whole
+    // brain sync, and the client could not learn the caller's write access.
+    if (!cached) throw error
+    cached.stale = true
+    return cached
+  }
 }
 
 async function dedupedBuild(

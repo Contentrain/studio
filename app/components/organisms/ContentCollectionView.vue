@@ -13,11 +13,24 @@ const props = defineProps<{
   modelId?: string
   locale?: string
   editable?: boolean
+  /**
+   * Whether the caller's write access is known yet (see `useContentBrain`).
+   * Standalone (tests, older callers) it defaults to known.
+   */
+  accessState?: 'loading' | 'failed' | 'ready'
 }>()
 
 const emit = defineEmits<{
   saved: []
+  retryAccess: []
 }>()
+
+/**
+ * Row actions wait on access rather than disappearing: while it loads the slot
+ * shows a spinner, after a failed sync a retry. The pin waits too, so it is
+ * never left as the only control on a row that just could not tell yet.
+ */
+const accessKnown = computed(() => (props.accessState ?? 'ready') === 'ready')
 
 // Resolve an entry's status from the id-keyed collection meta map. The badge +
 // PATCH live in the shared MoleculesEntryStatusPicker (also used by documents).
@@ -366,6 +379,21 @@ function onFieldDragStart(e: DragEvent, entryId: string, fieldId: string, value:
           <span class="min-w-0 flex-1 truncate font-medium text-heading dark:text-secondary-100">
             {{ getEntryTitle(entry, String(entryId)) }}
           </span>
+          <!-- Access not known yet: hold the action slot instead of hiding it -->
+          <span
+            v-if="!editable && accessState === 'loading'"
+            class="icon-[annon--loader] size-3 shrink-0 animate-spin text-muted"
+            role="status" :aria-label="t('content.access_loading')" data-testid="entry-actions-loading"
+          />
+          <AtomsTooltip v-else-if="!editable && accessState === 'failed'" :text="t('content.access_load_error')">
+            <button
+              type="button" :aria-label="t('chat.retry')" data-testid="entry-actions-retry"
+              class="shrink-0 rounded-md p-0.5 text-danger-500 transition-colors hover:text-danger-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/50"
+              @click.prevent="emit('retryAccess')"
+            >
+              <span class="icon-[annon--alert-triangle] size-3" aria-hidden="true" />
+            </button>
+          </AtomsTooltip>
           <!-- Edit entry (modal) -->
           <AtomsTooltip v-if="editable" :text="t('content.edit_entry')">
             <button
@@ -388,7 +416,7 @@ function onFieldDragStart(e: DragEvent, entryId: string, fieldId: string, value:
           </AtomsTooltip>
           <!-- Pin entry. The label says what pinning does — attach the entry to
                the chat's context — because "pin" alone never told anyone. -->
-          <AtomsTooltip :text="pinLabel('entry', String(entryId))">
+          <AtomsTooltip v-if="accessKnown" :text="pinLabel('entry', String(entryId))">
             <button
               type="button" :aria-label="pinLabel('entry', String(entryId))"
               :aria-pressed="isPinned('entry', modelId ?? '', String(entryId))"

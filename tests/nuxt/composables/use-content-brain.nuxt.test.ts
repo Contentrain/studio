@@ -192,6 +192,113 @@ describe('useContentBrain sync', () => {
   })
 })
 
+/**
+ * Until a sync answers, `access` is unknown and the editor holds back every
+ * write control. A failed sync used to leave it that way for the session —
+ * the customer report: "the editor locks; only the pin icon is left".
+ */
+describe('useContentBrain access after a failed sync', () => {
+  const ACCESS = { availableTools: ['save_content'], specificModels: false, allowedModels: [] }
+
+  beforeEach(() => {
+    workerState.replyDelayMs = 0
+    workerState.reply = true
+    workerState.treeSha = null
+    workerState.snapshot = null
+    useState('brain-tree-sha').value = null
+    useState('brain-syncing').value = false
+    useState('brain-ready').value = false
+    useState('brain-access').value = null
+    useState('brain-sync-error').value = null
+  })
+
+  afterEach(async () => {
+    const { useContentBrain } = await import('../../../app/composables/useContentBrain')
+    useContentBrain().destroyBrain()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('reports loading, not "no access", before the first answer', async () => {
+    const { useContentBrain } = await import('../../../app/composables/useContentBrain')
+    expect(useContentBrain().accessState.value).toBe('loading')
+  })
+
+  it('retries on its own with backoff and unlocks when a retry answers', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new Error('502'))
+      .mockRejectedValueOnce(new Error('502'))
+      .mockResolvedValue({ ...FULL_RESPONSE, access: ACCESS })
+    vi.stubGlobal('$fetch', fetchMock)
+
+    const { useContentBrain } = await import('../../../app/composables/useContentBrain')
+    const brain = useContentBrain()
+    brain.initBrain('project-retry')
+    // Let the fake worker answer `init` under fake timers.
+    await vi.advanceTimersByTimeAsync(0)
+    await brain.sync('workspace-1', 'project-retry')
+
+    expect(brain.accessState.value).toBe('failed')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(brain.accessState.value).toBe('failed')
+
+    await vi.advanceTimersByTimeAsync(3_999)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+
+    expect(brain.accessState.value).toBe('ready')
+    expect(brain.access.value?.availableTools).toContain('save_content')
+    expect(brain.syncError.value).toBeNull()
+  })
+
+  it('stops after a few automatic attempts, and Retry starts again', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn().mockRejectedValue(new Error('502'))
+    vi.stubGlobal('$fetch', fetchMock)
+
+    const { useContentBrain } = await import('../../../app/composables/useContentBrain')
+    const brain = useContentBrain()
+    brain.initBrain('project-give-up')
+    // Let the fake worker answer `init` under fake timers.
+    await vi.advanceTimersByTimeAsync(0)
+    await brain.sync('workspace-1', 'project-give-up')
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    // The first call plus three retries.
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(brain.accessState.value).toBe('failed')
+
+    fetchMock.mockResolvedValue({ ...FULL_RESPONSE, access: ACCESS })
+    await brain.retrySync()
+
+    expect(fetchMock).toHaveBeenCalledTimes(5)
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toContain('/workspaces/workspace-1/projects/project-give-up/brain/sync')
+    expect(brain.accessState.value).toBe('ready')
+  })
+
+  it('does not retry a project the user has left', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn().mockRejectedValue(new Error('502'))
+    vi.stubGlobal('$fetch', fetchMock)
+
+    const { useContentBrain } = await import('../../../app/composables/useContentBrain')
+    const brain = useContentBrain()
+    brain.initBrain('project-left')
+    // Let the fake worker answer `init` under fake timers.
+    await vi.advanceTimersByTimeAsync(0)
+    await brain.sync('workspace-1', 'project-left')
+    brain.destroyBrain()
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
+
 /** What a worker reads out of a populated IndexedDB: 12 models, as on staging. */
 function cachedSnapshot(configDefault = 'en') {
   const models = Array.from({ length: 12 }, (_, i) => ({ id: `m${i}`, name: `Model ${i}`, kind: 'collection', domain: 'app', i18n: true, fields: {} }))

@@ -224,3 +224,39 @@ describe('ContentCollectionView deep link', () => {
     routeQuery.value = {}
   })
 })
+
+describe('ContentCollectionView while access is unknown', () => {
+  const pinButtons = (wrapper: Awaited<ReturnType<typeof mount>>) =>
+    wrapper.findAll('button').filter(b => (b.attributes('aria-label') ?? '').includes('chat context'))
+
+  it('holds the action slot with a loading state instead of leaving only the pin', async () => {
+    // The customer saw rows with nothing but a pin while permissions loaded,
+    // and read it as the editor having locked.
+    const wrapper = await mountSuspended(ContentCollectionView, {
+      props: { content: makeContent(2), modelId: 'articles', locale: 'en', editable: false, accessState: 'loading' },
+    })
+
+    expect(wrapper.findAll('[data-testid="entry-actions-loading"]')).toHaveLength(2)
+    expect(pinButtons(wrapper)).toHaveLength(0)
+  })
+
+  it('offers a retry after a failed sync', async () => {
+    const wrapper = await mountSuspended(ContentCollectionView, {
+      props: { content: makeContent(1), modelId: 'articles', locale: 'en', editable: false, accessState: 'failed' },
+    })
+
+    await wrapper.find('[data-testid="entry-actions-retry"]').trigger('click')
+
+    expect(wrapper.emitted('retryAccess')).toHaveLength(1)
+    expect(pinButtons(wrapper)).toHaveLength(0)
+  })
+
+  it('keeps the pin for a viewer whose access is known', async () => {
+    const wrapper = await mountSuspended(ContentCollectionView, {
+      props: { content: makeContent(1), modelId: 'articles', locale: 'en', editable: false, accessState: 'ready' },
+    })
+
+    expect(wrapper.find('[data-testid="entry-actions-loading"]').exists()).toBe(false)
+    expect(pinButtons(wrapper)).toHaveLength(1)
+  })
+})

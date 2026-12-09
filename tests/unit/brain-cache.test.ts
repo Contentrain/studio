@@ -266,6 +266,36 @@ describe('brain cache', () => {
     expect(second.contentSummary.posts?.count).toBe(3)
   })
 
+  it('serves the previous copy, marked stale, when the TTL rebuild fails', async () => {
+    // The 10-minute rebuild had no fallback, unlike the stale and quick-check
+    // paths: one failed rebuild failed the brain sync, and with it the only
+    // answer that tells the editor what the caller may write.
+    let broken = false
+    const base = createGit()
+    const git = createGit({
+      getTree: async () => {
+        if (broken) return null as never
+        return base.getTree()
+      },
+    })
+    const mod = await import('../../server/utils/brain-cache')
+    const first = await mod.getOrBuildBrainCache(git as never, '', 'project-ttl')
+
+    vi.advanceTimersByTime(11 * 60 * 1000)
+    broken = true
+    const second = await mod.getOrBuildBrainCache(git as never, '', 'project-ttl')
+
+    expect(second).toBe(first)
+    expect(second.stale).toBe(true)
+    expect(second.contentSummary.posts?.count).toBe(2)
+  })
+
+  it('still fails a first build that has nothing to fall back to', async () => {
+    const git = createGit({ getTree: async () => null as never })
+    const mod = await import('../../server/utils/brain-cache')
+    await expect(mod.getOrBuildBrainCache(git as never, '', 'project-none')).rejects.toThrow()
+  })
+
   it('keeps document date fields as strings instead of gray-matter Date objects', async () => {
     // Regression: gray-matter (js-yaml DEFAULT_SCHEMA) coerces an unquoted
     // `published_at: 2026-03-12` into a JS Date, which the field validator
