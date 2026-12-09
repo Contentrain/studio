@@ -178,13 +178,27 @@ export function useContentEditor() {
     modelId: string,
     locale: string,
     entryId?: string,
+    options: { mode?: 'create' } = {},
   ): Promise<boolean> {
-    if (!batchEditData.value || batchDirtyFields.value.size === 0) return true
+    if (!batchEditData.value) return true
+    const creating = options.mode === 'create'
+    if (!creating && batchDirtyFields.value.size === 0) return true
 
-    // Send only dirty fields — server validates after merge with existing
+    // Send only dirty fields — server validates after merge with existing.
+    // A new entry has nothing to merge with, so it sends every filled field
+    // (the draft's defaults included) and says it is a create: an id or slug
+    // that already exists is refused rather than written over.
     const dirtyData: Record<string, unknown> = {}
-    for (const fieldId of batchDirtyFields.value) {
-      dirtyData[fieldId] = batchEditData.value[fieldId]
+    if (creating) {
+      for (const [fieldId, value] of Object.entries(batchEditData.value)) {
+        if (value === undefined || value === null || value === '') continue
+        dirtyData[fieldId] = value
+      }
+    }
+    else {
+      for (const fieldId of batchDirtyFields.value) {
+        dirtyData[fieldId] = batchEditData.value[fieldId]
+      }
     }
 
     saving.value = true
@@ -202,7 +216,7 @@ export function useContentEditor() {
 
       const result = await $fetch<SaveResponse>(`/api/workspaces/${workspaceId}/projects/${projectId}/content/${modelId}`, {
         method: 'POST',
-        body: { locale, data },
+        body: { locale, data, ...(creating ? { mode: 'create' } : {}) },
       })
 
       if (!result.validation.valid) {
@@ -224,6 +238,76 @@ export function useContentEditor() {
     finally {
       saving.value = false
     }
+  }
+
+  // ═══ Deletes ═══
+
+  /**
+   * Delete entries (collection ids or document slugs) through the content
+   * route — no chat turn, so it costs no AI credits and still works when
+   * they have run out. The route applies the same permission, reference and
+   * review rules the agent's delete does.
+   */
+  async function deleteEntries(
+    workspaceId: string,
+    projectId: string,
+    modelId: string,
+    locale: string,
+    entryIds: string[],
+  ): Promise<boolean> {
+    saving.value = true
+    try {
+      const result = await $fetch<SaveResponse>(`/api/workspaces/${workspaceId}/projects/${projectId}/content/${modelId}`, {
+        method: 'DELETE',
+        body: { entryIds, locale },
+      })
+      if (!result.validation.valid) {
+        toast.error(result.validation.errors.map(e => e.message).join(', '))
+        return false
+      }
+      announceDelete(result)
+      refreshPendingBranches(result, workspaceId, projectId)
+      return true
+    }
+    catch (e: unknown) {
+      const { t } = useContent()
+      toast.error(resolveApiError(e, t('content.delete_error')))
+      return false
+    }
+    finally {
+      saving.value = false
+    }
+  }
+
+  /** Delete a model and all its content — owner/admin, same rules as the agent's `delete_model`. */
+  async function deleteModel(workspaceId: string, projectId: string, modelId: string): Promise<boolean> {
+    saving.value = true
+    try {
+      const result = await $fetch<SaveResponse>(`/api/workspaces/${workspaceId}/projects/${projectId}/models/${modelId}`, {
+        method: 'DELETE',
+      })
+      if (!result.validation.valid) {
+        toast.error(result.validation.errors.map(e => e.message).join(', '))
+        return false
+      }
+      announceDelete(result)
+      refreshPendingBranches(result, workspaceId, projectId)
+      return true
+    }
+    catch (e: unknown) {
+      const { t } = useContent()
+      toast.error(resolveApiError(e, t('content.delete_error')))
+      return false
+    }
+    finally {
+      saving.value = false
+    }
+  }
+
+  function announceDelete(result: SaveResponse) {
+    const { t } = useContent()
+    if (result.merged === false) toast.success(t('content.deleted_pending_review', { branch: result.branch }))
+    else toast.success(t('content.deleted'))
   }
 
   // ═══ Dictionary keys ═══
@@ -279,6 +363,8 @@ export function useContentEditor() {
     cancelEdit,
     saveField,
     changeDictionaryKeys,
+    deleteEntries,
+    deleteModel,
     // Batch
     batchEditData: readonly(batchEditData),
     isBatchEditing,

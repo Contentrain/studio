@@ -254,9 +254,12 @@ export function getCommands(ctx: CommandContext): CommandDefinition[] {
     }
 
     // ─── Agent Commands (send chat prompt) ───────────────────
+    // Each of these runs a full AI turn and spends AI credits. The two create
+    // commands say so in their label: the content panel's New entry does the
+    // same without AI, and nobody should find that out from their invoice.
     commands.push({
       id: 'cmd:add-model',
-      labelKey: 'content.add_model',
+      labelKey: 'content.add_model_ai',
       icon: 'icon-[annon--plus]',
       keywords: ['create', 'model', 'new', 'schema'],
       group: 'agent',
@@ -267,7 +270,7 @@ export function getCommands(ctx: CommandContext): CommandDefinition[] {
 
     commands.push({
       id: 'cmd:add-entry',
-      labelKey: 'content.add_entry',
+      labelKey: 'content.add_entry_ai',
       icon: 'icon-[annon--file-text]',
       keywords: ['create', 'entry', 'new', 'content', 'add'],
       group: 'agent',

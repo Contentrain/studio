@@ -510,4 +510,35 @@ describe('content route integration', () => {
     expect(collection.status).toBe(400)
     expect(deleteContent).not.toHaveBeenCalled()
   })
+
+  // The editor's New entry saves through this route with `mode: 'create'`, so
+  // an id or slug that already exists is refused rather than merged into.
+  it('passes a stated create mode to the engine and ignores anything else', async () => {
+    const saveContent = vi.fn().mockResolvedValue({ branch: '', commit: { sha: '' }, diff: [], validation: { valid: false, errors: [{ message: 'An entry with this id already exists in en.' }] } })
+    vi.stubGlobal('getRouterParam', vi.fn((_: unknown, key: string) => ({ workspaceId: 'workspace-1', projectId: 'project-1', modelId: 'posts' })[key]))
+    vi.stubGlobal('requireAuth', vi.fn().mockReturnValue({ user: { id: 'editor-1', email: 'editor@example.com' }, accessToken: 'token-1' }))
+    vi.stubGlobal('resolveAgentPermissions', vi.fn().mockResolvedValue({ workspaceRole: 'editor', availableTools: ['save_content'], specificModels: false, allowedModels: [] }))
+    vi.stubGlobal('resolveProjectContext', vi.fn().mockResolvedValue({ git: {}, contentRoot: '', workspace: { plan: 'starter' } }))
+    vi.stubGlobal('createContentEngine', vi.fn().mockReturnValue({ saveContent }))
+    vi.stubGlobal('useDatabaseProvider', vi.fn().mockReturnValue({}))
+
+    const handler = await loadContentPostHandler()
+    const post = (body: unknown) => withTestServer({
+      routes: [{ path: '/api/workspaces/workspace-1/projects/project-1/content/posts', handler }],
+    }, async ({ request }) => {
+      const response = await request('/api/workspaces/workspace-1/projects/project-1/content/posts', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      return { status: response.status, payload: await response.json() }
+    })
+
+    const created = await post({ locale: 'en', mode: 'create', data: { abc123abc123: { title: 'New' } } })
+    expect(created.payload.validation.valid).toBe(false)
+    expect(saveContent).toHaveBeenLastCalledWith('posts', 'en', { abc123abc123: { title: 'New' } }, 'editor@example.com', { mode: 'create', source: 'human' })
+
+    await post({ locale: 'en', mode: 'overwrite', data: { abc123abc123: { title: 'New' } } })
+    expect(saveContent).toHaveBeenLastCalledWith('posts', 'en', { abc123abc123: { title: 'New' } }, 'editor@example.com', { source: 'human' })
+  })
 })

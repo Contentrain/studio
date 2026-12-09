@@ -8,10 +8,14 @@
  * - Dictionary: data = { key: value }
  * - publish_at / expire_at: scheduling, meta only, beside data; null clears,
  *   absent leaves unchanged. Never changes status.
+ * - mode?: 'create' | 'update' — stated intent (see `entry-mode.ts`). The
+ *   editor's New entry sends 'create', so an id or slug that already exists is
+ *   refused instead of being merged into. Absent keeps the legacy upsert.
  */
 
 import { decideMerge, savedEntryIds, toolRisk, writeSignals } from '~~/server/utils/approval-gate'
 import { branchWriteSignals } from '~~/server/utils/branch-approval'
+import { isEntryWriteMode } from '~~/server/utils/content-engine/entry-mode'
 
 export default defineEventHandler(async (event) => {
   const session = requireAuth(event)
@@ -24,6 +28,7 @@ export default defineEventHandler(async (event) => {
     data: Record<string, unknown>
     publish_at?: string | null
     expire_at?: string | null
+    mode?: unknown
   }>(event)
 
   if (!workspaceId || !projectId || !modelId)
@@ -48,9 +53,11 @@ export default defineEventHandler(async (event) => {
   if (body.expire_at !== undefined) schedule.expire_at = body.expire_at
 
   const engine = createContentEngine({ git, contentRoot, projectId })
-  const result = Object.keys(schedule).length > 0
-    ? await engine.saveContent(modelId, body.locale ?? 'en', body.data, session.user.email ?? '', { schedule, source: 'human' })
-    : await engine.saveContent(modelId, body.locale ?? 'en', body.data, session.user.email ?? '', { source: 'human' })
+  const result = await engine.saveContent(modelId, body.locale ?? 'en', body.data, session.user.email ?? '', {
+    ...(Object.keys(schedule).length > 0 ? { schedule } : {}),
+    ...(isEntryWriteMode(body.mode) ? { mode: body.mode } : {}),
+    source: 'human',
+  })
 
   if (!result.validation.valid) {
     return result

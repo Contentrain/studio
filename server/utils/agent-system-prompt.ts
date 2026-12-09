@@ -440,6 +440,8 @@ function buildSchemaSection(models: ModelDefinition[]): string {
   return lines.join('\n')
 }
 
+const TEXT_LENGTH_TYPES = new Set(['string', 'text', 'email', 'url', 'slug', 'color', 'phone', 'code', 'icon', 'markdown', 'richtext'])
+
 /** Format a field definition with all constraints for the system prompt */
 function formatFieldDef(def: FieldDef, depth: number = 0): string {
   const parts: string[] = [def.type]
@@ -447,8 +449,12 @@ function formatFieldDef(def: FieldDef, depth: number = 0): string {
 
   if (def.required) flags.push('required')
   if (def.unique) flags.push('unique')
-  if (def.min !== undefined) flags.push(`min: ${def.min}`)
-  if (def.max !== undefined) flags.push(`max: ${def.max}`)
+  // On a text field the bound is a character count; saying so is what stops a
+  // 303-character summary being sent to a `max: 280` field (Sentry
+  // CONTENTRAIN-STUDIO-12). Arrays count items, numbers are values.
+  const unit = TEXT_LENGTH_TYPES.has(def.type) ? ' chars' : def.type === 'array' || def.type === 'relations' ? ' items' : ''
+  if (def.min !== undefined) flags.push(`min: ${def.min}${unit}`)
+  if (def.max !== undefined) flags.push(`max: ${def.max}${unit}`)
   if (def.pattern) flags.push(`pattern: ${def.pattern}`)
   if (def.default !== undefined) flags.push(`default: ${JSON.stringify(def.default)}`)
   if (def.description) flags.push(`"${def.description}"`)

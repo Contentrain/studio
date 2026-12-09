@@ -42,6 +42,12 @@ export const STUDIO_TOOLS: StudioTool[] = [
 - "update": change entries that already exist in this locale. Use the EXISTING id (collection) or slug (document) from brain_query / get_content. Refused if the entry does not exist in this locale.
 - "create": add NEW entries. For a collection, pick a fresh 12-char lowercase hex id that no entry uses yet (check the content index / brain_query); for a document, a new slug. Refused if that id or slug already exists in this locale — never reuse an id to "create" over another entry. An i18n entry keeps ONE id across locales: create it in the first locale, then create it in the next locale with that same id.
 
+BEFORE YOU WRITE, check the payload against the model's fields in the Content Schema — a refused save writes nothing and has to be redone:
+- "create": include EVERY required field (dates as YYYY-MM-DD, date-times as ISO 8601).
+- \`max: N chars\` is a character limit: count, and shorten before sending.
+- \`unique\` fields (usually the slug) must differ from every other entry in that locale. Derive a slug from THIS entry's title, never a placeholder like "new-post"; if it is taken, add -2, -3, …
+- A refusal lists each problem and a \`fix\` for it; apply them all and save again in the same turn.
+
 Updates MERGE with existing data — only send changed fields. Inside an object field, only the sub-keys you send change; set a sub-key to null to remove it. Arrays are replaced as sent.
 
 FORMAT BY KIND:

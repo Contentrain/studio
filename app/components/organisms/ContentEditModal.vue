@@ -4,6 +4,8 @@ import type { RelationOption } from '~~/shared/utils/content-relations'
 import { buildRelationOptions, inferFieldType, isPolymorphicRelation } from '~~/shared/utils/content-relations'
 import { placeholderDrift } from '~~/shared/utils/dictionary-placeholders'
 import { orderedFieldIds } from '~~/shared/utils/field-label'
+import { resolveTitleFieldId } from '~~/shared/utils/entry-title'
+import { isValidEntrySlug, uniqueSlug } from '~~/shared/utils/new-entry'
 import { isLocaleAgnosticField } from '~~/shared/utils/locale-agnostic-fields'
 import { getFieldLabelKey } from '~/utils/injection-keys'
 
@@ -38,6 +40,8 @@ const {
   locale,
   referenceData,
   referenceLocale,
+  create = false,
+  existingSlugs = [],
 } = defineProps<{
   modelName: string
   modelKind: 'collection' | 'singleton' | 'document' | 'dictionary'
@@ -52,6 +56,14 @@ const {
   /** Dictionary only: the same keys in the default locale, shown under each input and used for the placeholder check. */
   referenceData?: Record<string, unknown>
   referenceLocale?: string
+  /**
+   * A new entry, not an edit: `entryData` is a draft, nothing exists yet, and
+   * the save is a create (an id or slug that already exists is refused). For a
+   * collection `entryId` is the new id; a document's slug is typed here.
+   */
+  create?: boolean
+  /** Slugs already used in this model and locale — a slug derived from the title avoids them. */
+  existingSlugs?: string[]
 }>()
 
 const emit = defineEmits<{
@@ -152,11 +164,56 @@ const requiredErrors = computed(() => {
   return errors
 })
 
-const hasValidationErrors = computed(() => requiredErrors.value.size > 0)
+// ── New entry: slug ─────────────────────────────────────────
+// A document's slug is its id, so a new one is typed in the form; a
+// collection may carry a `slug` field. Either follows the title until the
+// person edits it, and steers clear of slugs already taken — the agent used to
+// write "yeni-haber" into a model that already had it and fail on uniqueness.
+const newSlug = ref('')
+const slugEdited = ref(false)
+
+const slugFieldId = computed(() => {
+  if (!create || modelKind !== 'collection') return null
+  return Object.entries(fields).find(([, def]) => def.type === 'slug')?.[0] ?? null
+})
+
+const titleFieldId = computed(() => {
+  if (!create) return null
+  const model = brain.models.value.find(m => m.id === modelId)
+  return resolveTitleFieldId(model ?? { fields })
+})
+
+watch(() => (titleFieldId.value ? batchEditData.value?.[titleFieldId.value] : undefined), (title) => {
+  if (!create || slugEdited.value || typeof title !== 'string') return
+  const slug = uniqueSlug(title, existingSlugs)
+  if (modelKind === 'document') newSlug.value = slug
+  else if (slugFieldId.value) updateBatchField(slugFieldId.value, slug)
+})
+
+function onFieldInput(fieldId: string, value: unknown) {
+  if (create && fieldId === slugFieldId.value) slugEdited.value = true
+  updateBatchField(fieldId, value)
+}
+
+function onSlugInput(value: string) {
+  slugEdited.value = true
+  newSlug.value = value
+}
+
+const slugError = computed(() => {
+  if (!create || modelKind !== 'document' || !showValidation.value) return null
+  if (!newSlug.value) return t('content.field_required')
+  if (!isValidEntrySlug(newSlug.value)) return t('content.slug_invalid')
+  if (existingSlugs.includes(newSlug.value)) return t('content.slug_taken')
+  return null
+})
+
+const hasValidationErrors = computed(() => requiredErrors.value.size > 0 || slugError.value !== null)
 
 // Title for the modal header
 const dialogTitle = computed(() => {
   if (modelKind === 'singleton' || modelKind === 'dictionary') return modelName
+  if (create) return t('content.new_entry')
   if (modelKind === 'document') return entryTitle ?? t('content.edit_entry')
   return entryTitle ?? t('content.edit_entry')
 })
@@ -165,6 +222,8 @@ const dialogTitle = computed(() => {
 watch(open, (isOpen) => {
   if (isOpen) {
     showValidation.value = false
+    newSlug.value = ''
+    slugEdited.value = false
     startBatchEdit(entryData)
     relationEntriesLoading.value = true
     void loadRelationEntries().finally(() => {
@@ -234,7 +293,8 @@ function getFieldState(fieldId: string): 'default' | 'error' {
 async function handleSave() {
   showValidation.value = true
   if (hasValidationErrors.value) return
-  const success = await saveBatch(workspaceId, projectId, modelId, locale, entryId)
+  const targetId = create && modelKind === 'document' ? newSlug.value : entryId
+  const success = await saveBatch(workspaceId, projectId, modelId, locale, targetId, create ? { mode: 'create' } : {})
   if (success) {
     open.value = false
     emit('saved')
@@ -293,6 +353,20 @@ function confirmDiscard() {
         <!-- Body (scrollable) -->
         <div class="flex-1 overflow-y-auto px-6 py-5 max-sm:max-h-none" style="max-height: 60vh;">
           <div v-if="batchEditData" class="space-y-5">
+            <!-- A new document's slug is its id, so it is asked for first. -->
+            <div v-if="create && modelKind === 'document'">
+              <AtomsFormLabel :text="t('content.slug')" size="sm" required />
+              <div class="mt-1.5">
+                <AtomsFormInput
+                  :model-value="newSlug" data-testid="new-entry-slug"
+                  :state="slugError ? 'error' : 'default'"
+                  @update:model-value="onSlugInput"
+                />
+              </div>
+              <p v-if="slugError" class="mt-1 text-xs text-danger-500">
+                {{ slugError }}
+              </p>
+            </div>
             <div v-for="fieldId in editableFieldIds" :key="fieldId">
               <AtomsFormLabel :text="getFieldLabel(fieldId)" size="sm" :required="mergedFields[fieldId]?.required" />
               <p v-if="mergedFields[fieldId]?.description" class="mb-1 text-xs text-muted">
@@ -307,7 +381,7 @@ function confirmDiscard() {
                   :type="mergedFields[fieldId]?.type ?? 'string'" :model-value="batchEditData[fieldId]"
                   :field-id="fieldId" :field-def="mergedFields[fieldId]" :options="mergedFields[fieldId]?.options"
                   :related-entries="relationEntriesMap[fieldId]" :related-loading="relationEntriesLoading" :standalone="false" :locale="locale"
-                  @update:model-value="updateBatchField(fieldId, $event)"
+                  @update:model-value="onFieldInput(fieldId, $event)"
                 />
               </div>
               <p v-if="referenceValue(fieldId)" class="mt-1 text-xs text-muted" data-testid="dictionary-reference">
@@ -337,7 +411,7 @@ function confirmDiscard() {
             <AtomsBaseButton size="sm" :disabled="saving" @click="handleClose">
               <span>{{ t('common.cancel') }}</span>
             </AtomsBaseButton>
-            <AtomsBaseButton variant="primary" size="sm" :disabled="saving || !hasBatchChanges" @click="handleSave">
+            <AtomsBaseButton variant="primary" size="sm" :disabled="saving || (!create && !hasBatchChanges)" @click="handleSave">
               <span>{{ saving ? t('common.connecting') : t('content.save_all') }}</span>
             </AtomsBaseButton>
           </div>
