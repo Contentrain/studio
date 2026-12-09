@@ -14,6 +14,7 @@ No migrations, no new environment variables, no dependency changes. New UI strin
 - **content:** "New entry", "Delete entry", "Delete document" and "Delete model" go through the content routes, not an AI turn — no credits spent, and they keep working when AI credits run out; refused agent saves return field limits and fix hints so the model corrects them in the same turn (#558)
 - **content:** the editor no longer looks locked while permissions load or after a failed sync — a loading state, an inline retry and automatic retries; a failed brain-cache rebuild serves the previous copy marked stale (#556)
 - **content:** a status change or save refreshes the list in place; a change held for review shows as "review" (#559)
+- **content:** leaving the list right after a status change no longer leaves it on the pre-change copy until a reload; only the newest sync writes the client cache, and the server re-reads the tree after a write (#561)
 - **migration-media:** apply the legacy-host spelling of old-site files (#548)
 
 ### 🚀 Enhancements
