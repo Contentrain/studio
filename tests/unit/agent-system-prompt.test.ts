@@ -146,6 +146,36 @@ describe('buildSystemPrompt', () => {
     expect(prompt).toContain('{title, image, cta_label}')
   })
 
+  it('states a text max as a character count, and an array max as items', () => {
+    // Sentry CONTENTRAIN-STUDIO-12: a 303-character summary was sent to a
+    // `max: 280` field; the schema never said the 280 was characters.
+    const prompt = buildSystemPrompt(
+      null,
+      [{
+        id: 'articles',
+        name: 'Articles',
+        kind: 'collection',
+        domain: 'blog',
+        i18n: true,
+        fields: {
+          summary: { type: 'text', max: 280 },
+          tags: { type: 'array', items: 'string', max: 5 },
+          rating: { type: 'number', min: 1, max: 5 },
+        },
+      }] as never,
+      { workspaceRole: 'owner', projectRole: null, specificModels: false, allowedModels: [], availableTools: ['save_content'] } as never,
+      { initialized: true, pendingBranches: [], projectStatus: 'active', phase: 'active' },
+      { activeModelId: null, activeLocale: 'en', activeEntryId: null, panelState: 'content', activeBranch: null, contextItems: [] } as never,
+      { category: 'update_content', confidence: 'low', inferred: {} } as never,
+      null,
+      'pro',
+    )
+
+    expect(prompt).toContain('summary: text (max: 280 chars)')
+    expect(prompt).toContain('max: 5 items')
+    expect(prompt).toContain('rating: number (min: 1, max: 5)')
+  })
+
   it('adds initialization guidance for uninitialized projects', () => {
     const prompt = buildSystemPrompt(
       null,
