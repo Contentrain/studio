@@ -49,11 +49,31 @@ const statusVariants: Record<string, { variant: 'success' | 'warning' | 'primary
  * badge says what a reader of the site sees instead; the picker still sets the
  * stored status.
  */
+/**
+ * What this row shows until the list catches up. Set the moment a status is
+ * picked, so the badge changes immediately instead of after the re-sync (the
+ * list used to say "published" for a draft until several reloads). A change a
+ * review workflow holds on its branch shows as pending review: the live status
+ * has not changed, and showing the old one reads as if nothing happened.
+ * Dropped once the stored status moves.
+ */
+const localStatus = ref<{ status: string, pendingBranch?: string } | null>(null)
+watch(() => props.status, () => {
+  localStatus.value = null
+})
+
+const shownStatus = computed(() => localStatus.value?.pendingBranch ? 'in_review' : (localStatus.value?.status ?? props.status))
+
 const badge = computed(() => {
-  const phase = props.status === 'published' ? schedulePhase(props.schedule, Date.now()) : null
+  if (localStatus.value?.pendingBranch) {
+    const known = statusVariants.in_review!
+    return { variant: known.variant, label: known.label, title: t('content.saved_pending_review', { branch: localStatus.value.pendingBranch }) }
+  }
+  const status = shownStatus.value
+  const phase = status === 'published' ? schedulePhase(props.schedule, Date.now()) : null
   if (!phase) {
-    const known = props.status ? statusVariants[props.status] : undefined
-    return { variant: known?.variant ?? 'secondary', label: known?.label ?? props.status ?? '', title: undefined }
+    const known = status ? statusVariants[status] : undefined
+    return { variant: known?.variant ?? 'secondary', label: known?.label ?? status ?? '', title: undefined }
   }
   const raw = phase === 'scheduled' ? props.schedule?.publish_at : props.schedule?.expire_at
   const date = new Date(parseScheduleTime(raw) as number).toLocaleString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
@@ -64,12 +84,14 @@ const badge = computed(() => {
 
 const saving = ref(false)
 
-const canEdit = computed(() => Boolean(props.status && isOwnerOrAdmin.value && props.editable))
+const canEdit = computed(() => Boolean(shownStatus.value && isOwnerOrAdmin.value && props.editable))
 
 async function setStatus(newStatus: string) {
   if (!props.workspaceId || !props.projectId || !props.modelId) return
-  if (saving.value || props.status === newStatus) return
+  if (saving.value || shownStatus.value === newStatus) return
 
+  const previous = localStatus.value
+  localStatus.value = { status: newStatus }
   saving.value = true
   try {
     const res = await $fetch<{ merged: boolean, branch?: string, approval?: unknown }>(`/api/workspaces/${props.workspaceId}/projects/${props.projectId}/content/${props.modelId}/status`, {
@@ -79,6 +101,7 @@ async function setStatus(newStatus: string) {
     // A review workflow can hold the change on its branch; say so rather than
     // reporting a status the entry does not have yet.
     if (res.approval && res.branch) {
+      localStatus.value = { status: newStatus, pendingBranch: res.branch }
       toast.success(t('content.saved_pending_review', { branch: res.branch }))
       void fetchBranches(props.workspaceId, props.projectId)
     }
@@ -87,6 +110,7 @@ async function setStatus(newStatus: string) {
     emit('saved')
   }
   catch (e: unknown) {
+    localStatus.value = previous
     toast.error(resolveApiError(e, t('content.status_error')))
   }
   finally {
@@ -123,14 +147,14 @@ async function setStatus(newStatus: string) {
           @select="setStatus(s)"
         >
           {{ t(`content.status_${s}`) }}
-          <span v-if="status === s" class="icon-[annon--check] size-3.5 text-primary-500" aria-hidden="true" />
+          <span v-if="shownStatus === s" class="icon-[annon--check] size-3.5 text-primary-500" aria-hidden="true" />
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenuPortal>
   </DropdownMenuRoot>
   <!-- Read-only badge (no edit rights) -->
   <AtomsBadge
-    v-else-if="status"
+    v-else-if="shownStatus"
     :variant="badge.variant" size="sm"
     class="shrink-0" :title="badge.title" data-testid="entry-status-badge"
   >

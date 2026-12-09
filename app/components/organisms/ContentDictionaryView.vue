@@ -146,11 +146,9 @@ function editAll() {
 // time, and sending the editor back to the overview after each one (what the
 // other kinds do) loses the filter and the place. The brain is re-synced so
 // the open model, which follows the tree, reads the merged file again.
+const { refreshAfterWrite } = useContentRefresh()
 async function refresh() {
-  if (props.workspaceId && props.projectId) {
-    await brain.invalidate(props.projectId)
-    await brain.sync(props.workspaceId, props.projectId)
-  }
+  await refreshAfterWrite(props.workspaceId, props.projectId)
   emit('saved')
 }
 

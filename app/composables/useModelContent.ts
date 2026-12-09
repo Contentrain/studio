@@ -35,8 +35,14 @@ export function useModelContent() {
 
   async function fetchContent(workspaceId: string, projectId: string, modelId: string, locale: string = 'en') {
     const fetchId = ++latestFetch
+    // Re-reading the model already on screen (a write, a new tree) keeps the
+    // list mounted: flipping `loading` swapped it for a skeleton, which threw
+    // away the rows' state and the scroll position.
+    const open = request.value
+    const rereadOpen = !!open && content.value !== null
+      && open.projectId === projectId && open.modelId === modelId && open.locale === locale
     request.value = { workspaceId, projectId, modelId, locale }
-    loading.value = true
+    if (!rereadOpen) loading.value = true
     try {
       const result = await brain.queryContent(modelId, locale)
       if (fetchId !== latestFetch) return
@@ -86,6 +92,13 @@ export function useModelContent() {
     })
   }
 
+  /** Read the open model again, e.g. after a write re-synced the brain. */
+  async function refetchOpen(projectId: string) {
+    const open = request.value
+    if (!open || open.projectId !== projectId) return
+    await fetchContent(open.workspaceId, open.projectId, open.modelId, open.locale)
+  }
+
   function clearContent() {
     // A fetch still in flight is for what is being cleared; it must not land.
     latestFetch++
@@ -108,6 +121,7 @@ export function useModelContent() {
     loading: readonly(loading),
     fetchContent,
     followTreeChanges,
+    refetchOpen,
     clearContent,
     invalidateProjectContent,
   }

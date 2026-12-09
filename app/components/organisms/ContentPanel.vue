@@ -275,6 +275,14 @@ function sendChatPrompt(text: string) {
   emit('sendChatPrompt', text)
 }
 
+// A status change or an entry save in a list re-syncs in place, as the
+// dictionary does: the user stays on the list and sees the change on it.
+// Sending them back to the overview left the list on the pre-write copy.
+const { refreshAfterWrite } = useContentRefresh()
+function refreshEntries() {
+  void refreshAfterWrite(props.workspaceId, props.projectId)
+}
+
 function addEntry() {
   if (!activeModel.value) return
   sendChatPrompt(`Create a new entry for the ${activeModel.value.name} model with default values.`)
@@ -679,21 +687,21 @@ provide(sendChatPromptKey, sendChatPrompt)
               :entries="(modelContent as Array<{ slug: string, frontmatter: Record<string, unknown>, body: string }>)"
               :meta="modelContentMeta"
               :workspace-id="workspaceId" :project-id="projectId" :model-id="activeModelId ?? undefined"
-              :locale="currentLocale" :editable="editable" @saved="emit('back')"
+              :locale="currentLocale" :editable="editable" @saved="refreshEntries"
             />
             <!-- Collection (object-map) -->
             <OrganismsContentCollectionView
               v-else-if="modelContentKind === 'collection' && typeof modelContent === 'object' && !Array.isArray(modelContent)"
               :content="(modelContent as Record<string, Record<string, unknown>>)" :meta="modelContentMeta"
               :workspace-id="workspaceId" :project-id="projectId" :model-id="activeModelId ?? undefined"
-              :locale="currentLocale" :editable="editable" @saved="emit('back')"
+              :locale="currentLocale" :editable="editable" @saved="refreshEntries"
             />
             <!-- Collection (array) -->
             <OrganismsContentCollectionView
               v-else-if="Array.isArray(modelContent)"
               :content="arrayToObjectMap(modelContent as Record<string, unknown>[])" :workspace-id="workspaceId"
               :project-id="projectId" :model-id="activeModelId ?? undefined" :locale="currentLocale" :editable="editable"
-              @saved="emit('back')"
+              @saved="refreshEntries"
             />
             <!-- Singleton -->
             <OrganismsContentSingletonView

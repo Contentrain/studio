@@ -42,3 +42,53 @@ describe('EntryStatusPicker schedule', () => {
     expect(badge.element.closest('button')?.getAttribute('title')).toContain('goes live')
   })
 })
+
+describe('EntryStatusPicker after a change', () => {
+  async function mountOwner(status: string) {
+    ownerOrAdmin.value = true
+    return mountSuspended(EntryStatusPicker, {
+      props: { entryId: 'e1', editable: true, status, workspaceId: 'w', projectId: 'p', modelId: 'm' },
+    })
+  }
+  const badgeText = (w: Awaited<ReturnType<typeof mountOwner>>) => w.find('[data-testid=entry-status-badge]').text()
+
+  it('shows the new status at once, before the list re-syncs', async () => {
+    let answer!: (v: unknown) => void
+    vi.stubGlobal('$fetch', vi.fn(() => new Promise((resolve) => {
+      answer = resolve
+    })))
+    const wrapper = await mountOwner('published')
+
+    const pending = (wrapper.vm as unknown as { setStatus: (s: string) => Promise<void> }).setStatus('draft')
+    await nextTick()
+    expect(badgeText(wrapper)).toBe('draft')
+
+    answer({ merged: true })
+    await pending
+    expect(wrapper.emitted('saved')).toHaveLength(1)
+    vi.unstubAllGlobals()
+  })
+
+  it('marks a change held for review as pending, not as the old status', async () => {
+    vi.stubGlobal('$fetch', vi.fn().mockResolvedValue({ merged: false, branch: 'cr/status-1', approval: { required: 1 } }))
+    const wrapper = await mountOwner('published')
+
+    await (wrapper.vm as unknown as { setStatus: (s: string) => Promise<void> }).setStatus('draft')
+    await nextTick()
+
+    expect(badgeText(wrapper)).toBe('review')
+    expect(wrapper.find('button').attributes('title')).toContain('cr/status-1')
+    vi.unstubAllGlobals()
+  })
+
+  it('goes back to the stored status when the change fails', async () => {
+    vi.stubGlobal('$fetch', vi.fn().mockRejectedValue(new Error('500')))
+    const wrapper = await mountOwner('published')
+
+    await (wrapper.vm as unknown as { setStatus: (s: string) => Promise<void> }).setStatus('draft')
+    await nextTick()
+
+    expect(badgeText(wrapper)).toBe('published')
+    vi.unstubAllGlobals()
+  })
+})
