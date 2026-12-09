@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { sendChatPromptKey } from '~/utils/injection-keys'
-
-defineProps<{
+const props = defineProps<{
   models: readonly { id: string, name: string, kind: string, type: string, fields: Readonly<Record<string, unknown>>, domain: string, i18n: boolean }[]
   content: Readonly<Record<string, { count: number, locales: readonly string[] }>>
   /** May delete models (owner/admin, the `delete_model` tool's roles). */
   canDelete?: boolean
+  workspaceId?: string
+  projectId?: string
 }>()
 
 const emit = defineEmits<{
@@ -14,7 +14,10 @@ const emit = defineEmits<{
 
 const { t } = useContent()
 const { toggle, isPinned, startDrag, endDrag } = useChatContext()
-const sendChatPrompt = inject(sendChatPromptKey, () => {})
+// Delete goes through the model route — not a chat prompt, so it costs no AI
+// credits and keeps working when they have run out.
+const brain = useContentBrain()
+const { deleteModel } = useContentEditor()
 
 // A pin button is a toggle, so the label has to name the direction it will go —
 // tooltip and `aria-label` both read from here so the two can never drift.
@@ -22,8 +25,12 @@ function pinLabel(modelId: string) {
   return isPinned('model', modelId) ? t('content.unpin') : t('content.pin_model')
 }
 
-function onDelete(model: { id: string, name: string }) {
-  sendChatPrompt(`Delete the ${model.name} model (ID: ${model.id}) and all its content.`)
+async function onDelete(model: { id: string, name: string }) {
+  if (!props.workspaceId || !props.projectId) return
+  const ok = await deleteModel(props.workspaceId, props.projectId, model.id)
+  if (!ok) return
+  await brain.invalidate(props.projectId)
+  await brain.sync(props.workspaceId, props.projectId)
 }
 
 function onPin(e: Event, model: { id: string, name: string, kind: string }) {

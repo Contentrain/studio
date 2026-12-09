@@ -145,4 +145,39 @@ describe('useContentEditor', () => {
     )
     expect(editor.isBatchEditing.value).toBe(false)
   })
+
+  // New entry no longer goes through chat: the draft is saved as a create,
+  // every filled field included (the draft's defaults are not "dirty").
+  it('saves a new entry as a create with every filled field', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ branch: 'cr/content/posts/en/1', merged: true, validation: { valid: true, errors: [] } })
+    vi.stubGlobal('$fetch', fetchMock)
+
+    const editor = useContentEditor()
+    editor.startBatchEdit({ category: 'news', published_at: '2026-12-09', summary: '' })
+    editor.updateBatchField('title', 'Hello')
+    const ok = await editor.saveBatch('workspace-1', 'project-1', 'posts', 'en', 'abc123abc123', { mode: 'create' })
+
+    expect(ok).toBe(true)
+    expect(fetchMock).toHaveBeenCalledWith('/api/workspaces/workspace-1/projects/project-1/content/posts', {
+      method: 'POST',
+      body: { locale: 'en', mode: 'create', data: { abc123abc123: { category: 'news', published_at: '2026-12-09', title: 'Hello' } } },
+    })
+  })
+
+  it('deletes entries through the content route and says when review holds the delete', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) => url.endsWith('/branches')
+      ? Promise.resolve({ branches: [] })
+      : Promise.resolve({ branch: 'cr/content/posts/en/2', merged: false, validation: { valid: true, errors: [] } }))
+    vi.stubGlobal('$fetch', fetchMock)
+
+    const ok = await useContentEditor().deleteEntries('workspace-1', 'project-1', 'posts', 'en', ['abc123abc123'])
+
+    expect(ok).toBe(true)
+    expect(fetchMock).toHaveBeenCalledWith('/api/workspaces/workspace-1/projects/project-1/content/posts', {
+      method: 'DELETE',
+      body: { entryIds: ['abc123abc123'], locale: 'en' },
+    })
+    expect(success).toHaveBeenCalledWith('Delete is waiting for review on cr/content/posts/en/2.')
+    expect(fetchMock).toHaveBeenCalledWith('/api/workspaces/workspace-1/projects/project-1/branches')
+  })
 })

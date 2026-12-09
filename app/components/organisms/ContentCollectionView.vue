@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { RelationLabelMap } from '~/composables/useRelationLabels'
 import type { ScheduleWindow } from '~~/shared/utils/entry-schedule'
-import { activeModelMetaKey, getEntryTitleKey, getFieldTypeKey, getModelFieldsKey, getFieldLabelKey, getNestedFieldLabelsKey, getUserFieldIdsKey, relationLabelsKey, sendChatPromptKey } from '~/utils/injection-keys'
+import { activeModelMetaKey, getEntryTitleKey, getFieldTypeKey, getModelFieldsKey, getFieldLabelKey, getNestedFieldLabelsKey, getUserFieldIdsKey, relationLabelsKey } from '~/utils/injection-keys'
 
 const { t } = useContent()
 
@@ -229,7 +229,6 @@ const modelMeta = inject(activeModelMetaKey, computed(() => null))
 const getModelFields = inject(getModelFieldsKey, () => ({}))
 
 const { toggle, isPinned, startDrag, endDrag } = useChatContext()
-const sendChatPrompt = inject(sendChatPromptKey, () => { })
 
 // A pin button is a toggle, so the label has to name the direction it will go —
 // tooltip and `aria-label` both read from here so the two can never drift.
@@ -239,10 +238,26 @@ function pinLabel(kind: 'entry' | 'field', entryId: string, fieldId?: string) {
   return kind === 'entry' ? t('content.pin_entry') : t('content.pin_field')
 }
 
+// Delete goes through the content route behind a confirm — not a chat prompt,
+// so it costs no AI credits and keeps working when they have run out.
+const { deleteEntries, saving: deleting } = useContentEditor()
+const deleteTarget = ref<{ id: string, title: string } | null>(null)
+const deleteConfirmOpen = ref(false)
+
 function deleteEntry(entryId: string, entry: Record<string, unknown>) {
-  const title = getEntryTitle(entry, entryId.substring(0, 8))
-  const model = modelMeta.value?.name ?? ''
-  sendChatPrompt(`Delete entry "${title}" (ID: ${entryId}) from the ${model} model.`)
+  deleteTarget.value = { id: entryId, title: getEntryTitle(entry, entryId.substring(0, 8)) }
+  deleteConfirmOpen.value = true
+}
+
+async function confirmDeleteEntry() {
+  const target = deleteTarget.value
+  if (!target || !props.workspaceId || !props.projectId || !props.modelId) return
+  const ok = await deleteEntries(props.workspaceId, props.projectId, props.modelId, props.locale ?? 'en', [target.id])
+  if (!ok) return
+  deleteConfirmOpen.value = false
+  deleteTarget.value = null
+  await brain.invalidate(props.projectId)
+  await brain.sync(props.workspaceId, props.projectId)
 }
 
 // Modal edit state
@@ -515,6 +530,19 @@ function onFieldDragStart(e: DragEvent, entryId: string, fieldId: string, value:
         {{ t('content.show_more') }}
       </AtomsBaseButton>
     </div>
+
+    <!-- Delete confirm -->
+    <MoleculesConfirmDeleteDialog
+      v-if="editable"
+      v-model:open="deleteConfirmOpen"
+      :title="t('content.delete_entry')"
+      :description="t('content.delete_entry_description', { title: deleteTarget?.title ?? '' })"
+      :confirm-text="t('content.delete_confirm_word')"
+      :confirm-label="t('content.delete_entry_confirm_label')"
+      :delete-label="t('content.delete_entry')"
+      :deleting="deleting"
+      @confirm="confirmDeleteEntry"
+    />
 
     <!-- Edit modal -->
     <OrganismsContentEditModal

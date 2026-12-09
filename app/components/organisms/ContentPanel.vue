@@ -5,6 +5,7 @@ import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'radi
 import type { BranchReview } from '~~/shared/utils/branch-review'
 import type { BranchRawDiff } from '~/composables/useBranches'
 import { canSaveContent } from '~~/shared/utils/content-access'
+import { entryDraftDefaults, newEntryId as generateNewEntryId } from '~~/shared/utils/new-entry'
 import { fieldLabel, nestedFieldLabels, orderedFieldIds } from '~~/shared/utils/field-label'
 import { activeModelMetaKey, getEntryTitleKey, getFieldLabelKey, getFieldTypeKey, getModelFieldsKey, getNestedFieldLabelsKey, getUserFieldIdsKey, relationLabelsKey, sendChatPromptKey } from '~/utils/injection-keys'
 
@@ -275,16 +276,58 @@ function sendChatPrompt(text: string) {
   emit('sendChatPrompt', text)
 }
 
+// ── New entry / delete model: direct, not through chat ─────
+// Both used to be chat prompts, so each click was a whole AI turn that
+// reserved credits — and once the credits ran out, the chat input locked and
+// took creating and deleting with it. They now go through the content routes,
+// under the same permission and review rules as a manual save.
+const { deleteModel: deleteModelRequest } = useContentEditor()
+
+const newEntryOpen = ref(false)
+const newEntryId = ref('')
+const newEntryDraft = ref<Record<string, unknown>>({})
+
+const activeKind = computed(() => activeModel.value?.kind ?? activeModel.value?.type ?? '')
+
+/** Slugs this model already uses in this locale: document slugs, or a collection's `slug` field values. */
+const existingSlugs = computed(() => {
+  const content = props.modelContent
+  if (activeKind.value === 'document' && Array.isArray(content))
+    return (content as Array<{ slug?: unknown }>).map(d => d?.slug).filter((s): s is string => typeof s === 'string')
+  const fields = (activeModel.value?.fields ?? {}) as Record<string, FieldDef>
+  const slugField = Object.entries(fields).find(([, def]) => def?.type === 'slug')?.[0]
+  if (!slugField || !content || typeof content !== 'object') return []
+  const entries = Array.isArray(content) ? content : Object.values(content as Record<string, unknown>)
+  return entries
+    .map(e => (e && typeof e === 'object' ? (e as Record<string, unknown>)[slugField] : undefined))
+    .filter((s): s is string => typeof s === 'string' && s.length > 0)
+})
+
 function addEntry() {
   if (!activeModel.value) return
-  sendChatPrompt(`Create a new entry for the ${activeModel.value.name} model with default values.`)
+  newEntryId.value = activeKind.value === 'collection' ? generateNewEntryId() : ''
+  newEntryDraft.value = entryDraftDefaults(activeModel.value.fields as Record<string, FieldDef>)
+  newEntryOpen.value = true
 }
 
-function deleteModel() {
-  if (!activeModel.value) return
-  sendChatPrompt(`Delete the ${activeModel.value.name} model (ID: ${activeModel.value.id}) and all its content.`)
+// The model view stays open after a new entry, like the dictionary view after a
+// save: the brain is re-synced so the list reads the merged file again.
+async function refreshContent() {
+  if (!props.workspaceId || !props.projectId) return
+  await brain.invalidate(props.projectId)
+  await brain.sync(props.workspaceId, props.projectId)
 }
 
+async function deleteModel() {
+  if (!activeModel.value || !props.workspaceId || !props.projectId) return
+  const ok = await deleteModelRequest(props.workspaceId, props.projectId, activeModel.value.id)
+  if (!ok) return
+  emit('back')
+  await refreshContent()
+}
+
+// Defining a model is a conversation (the agent asks what to manage), so it
+// stays in chat — and the button says it uses AI credits.
 function addModel() {
   sendChatPrompt('Create a new content model. Ask me what kind of content I want to manage.')
 }
@@ -358,7 +401,7 @@ provide(sendChatPromptKey, sendChatPrompt)
       <div v-if="panelState === 'overview' && managesModels && snapshot?.exists" class="ml-auto">
         <AtomsIconButton
           icon="icon-[annon--plus]"
-          :label="t('content.add_model')"
+          :label="t('content.add_model_ai')"
           size="sm"
           @click="addModel"
         />
@@ -591,7 +634,9 @@ provide(sendChatPromptKey, sendChatPrompt)
           <!-- Model list -->
           <OrganismsContentModelList
             :models="snapshot.models"
-            :content="snapshot.content" :can-delete="managesModels" @select="emit('selectModel', $event)"
+            :content="snapshot.content" :can-delete="managesModels"
+            :workspace-id="workspaceId" :project-id="projectId"
+            @select="emit('selectModel', $event)"
           />
         </template>
         <div v-else class="p-5">
@@ -705,5 +750,17 @@ provide(sendChatPromptKey, sendChatPrompt)
         </template>
       </template>
     </div>
+
+    <!-- New entry: a draft in the edit form, written only on submit -->
+    <OrganismsContentEditModal
+      v-if="editable && activeModel && workspaceId && projectId && (activeKind === 'collection' || activeKind === 'document')"
+      v-model:open="newEntryOpen"
+      create
+      :model-name="activeModel.name" :model-kind="(activeKind as 'collection' | 'document')"
+      :fields="(getModelFields() as Record<string, any>)"
+      :entry-id="newEntryId || undefined" :entry-data="newEntryDraft" :existing-slugs="existingSlugs"
+      :workspace-id="workspaceId" :project-id="projectId" :model-id="activeModel.id" :locale="currentLocale"
+      @saved="refreshContent"
+    />
   </div>
 </template>
