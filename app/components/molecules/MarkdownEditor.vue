@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { marked } from 'marked'
+import type { TextEdit } from '~/utils/markdown-format'
+import { applyTextEdit, blockEdit, linkEdit, prefixLinesEdit, wrapSelection } from '~/utils/markdown-format'
 
 /**
  * Source-mode Markdown editor — toolbar + live preview over a plain
@@ -33,67 +35,74 @@ const rendered = computed(() =>
   modelValue.trim() ? sanitize(marked.parse(modelValue, { async: false }) as string) : '',
 )
 
-function applyValue(next: string, selStart: number, selEnd: number) {
-  emit('update:modelValue', next)
-  nextTick(() => {
-    const ta = textareaRef.value
-    if (!ta) return
-    ta.focus()
-    ta.setSelectionRange(selStart, selEnd)
-  })
+/**
+ * Apply a toolbar edit IN PLACE on the textarea instead of re-rendering a
+ * rebuilt `modelValue`: assigning `textarea.value` moves the caret to the
+ * end, resets the scroll and wipes the undo stack. `execCommand('insertText')`
+ * keeps native undo; `setRangeText` is the fallback where it is unsupported.
+ */
+function applyEdit(edit: TextEdit) {
+  const ta = textareaRef.value
+  if (!ta || disabled) return
+  const scrollTop = ta.scrollTop
+  const expected = applyTextEdit(ta.value, edit)
+  ta.focus()
+  ta.setSelectionRange(edit.start, edit.end)
+  let inserted = false
+  try {
+    inserted = document.execCommand('insertText', false, edit.text)
+  }
+  catch {
+    inserted = false
+  }
+  if (!inserted) ta.setRangeText(edit.text, edit.start, edit.end, 'end')
+  else if (ta.value !== expected) ta.value = expected
+  ta.setSelectionRange(edit.selStart, edit.selEnd)
+  ta.scrollTop = scrollTop
+  emit('update:modelValue', ta.value)
 }
 
-/** Wrap the selection in `prefix … suffix`; cursor lands inside when empty. */
-function wrap(prefix: string, suffix = prefix) {
+function selection() {
   const ta = textareaRef.value
-  if (!ta) return
-  const s = ta.selectionStart
-  const e = ta.selectionEnd
-  const sel = modelValue.slice(s, e)
-  applyValue(
-    modelValue.slice(0, s) + prefix + sel + suffix + modelValue.slice(e),
-    s + prefix.length,
-    s + prefix.length + sel.length,
-  )
+  return ta ? { value: ta.value, s: ta.selectionStart, e: ta.selectionEnd } : null
+}
+
+/** Wrap the selection in `marker`; see `wrapSelection` for the rendering rules. */
+function wrap(marker: string) {
+  const sel = selection()
+  if (sel) applyEdit(wrapSelection(sel.value, sel.s, sel.e, marker))
 }
 
 /** Prefix every line touched by the selection (headings, lists, quote). */
 function prefixLines(prefix: string) {
-  const ta = textareaRef.value
-  if (!ta) return
-  const s = ta.selectionStart
-  const e = ta.selectionEnd
-  const lineStart = modelValue.lastIndexOf('\n', s - 1) + 1
-  const block = modelValue.slice(lineStart, e)
-  const replaced = block.split('\n').map(l => prefix + l).join('\n')
-  applyValue(
-    modelValue.slice(0, lineStart) + replaced + modelValue.slice(e),
-    lineStart,
-    lineStart + replaced.length,
-  )
+  const sel = selection()
+  if (sel) applyEdit(prefixLinesEdit(sel.value, sel.s, sel.e, prefix))
 }
 
 /** Insert `[text](url)` / `![alt](url)`, selecting the `url` placeholder. */
 function insertLink(image = false) {
-  const ta = textareaRef.value
-  if (!ta) return
-  const s = ta.selectionStart
-  const e = ta.selectionEnd
-  const label = modelValue.slice(s, e) || (image ? 'alt' : 'text')
-  const snippet = `${image ? '!' : ''}[${label}](url)`
-  const urlStart = s + (image ? 1 : 0) + 1 + label.length + 2
-  applyValue(modelValue.slice(0, s) + snippet + modelValue.slice(e), urlStart, urlStart + 3)
+  const sel = selection()
+  if (sel) applyEdit(linkEdit(sel.value, sel.s, sel.e, image))
 }
 
 /** Insert a block on its own line, placing the cursor at `cursorOffset`. */
 function insertBlock(text: string, cursorOffset: number) {
-  const ta = textareaRef.value
-  if (!ta) return
-  const s = ta.selectionStart
-  const lead = s > 0 && modelValue[s - 1] !== '\n' ? '\n' : ''
-  const block = lead + text
-  const pos = s + lead.length + cursorOffset
-  applyValue(modelValue.slice(0, s) + block + modelValue.slice(s), pos, pos)
+  const sel = selection()
+  if (sel) applyEdit(blockEdit(sel.value, sel.s, text, cursorOffset))
+}
+
+/** Cmd/Ctrl+B bold, Cmd/Ctrl+I italic. */
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && fullscreen.value) {
+    fullscreen.value = false
+    return
+  }
+  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
+  const key = event.key.toLowerCase()
+  if (key === 'b' || key === 'i') {
+    event.preventDefault()
+    wrap(key === 'b' ? '**' : '*')
+  }
 }
 
 const CODE_BLOCK = '```\n\n```\n'
@@ -120,16 +129,16 @@ const fullscreen = ref(false)
       class="flex flex-wrap items-center gap-0.5 border-b border-secondary-200 bg-secondary-50 px-1.5 py-1 dark:border-secondary-800 dark:bg-secondary-900"
     >
       <template v-if="view !== 'preview' && !disabled">
-        <button type="button" :title="t('editor.bold')" :class="TOOL_CLASS" @click="wrap('**')">
+        <button type="button" :title="t('editor.bold')" :class="TOOL_CLASS" @mousedown.prevent @click="wrap('**')">
           <span class="icon-[annon--text-bold] size-4" aria-hidden="true" />
         </button>
-        <button type="button" :title="t('editor.italic')" :class="TOOL_CLASS" @click="wrap('*')">
+        <button type="button" :title="t('editor.italic')" :class="TOOL_CLASS" @mousedown.prevent @click="wrap('*')">
           <span class="icon-[annon--text-italic] size-4" aria-hidden="true" />
         </button>
-        <button type="button" :title="t('editor.strikethrough')" :class="TOOL_CLASS" @click="wrap('~~')">
+        <button type="button" :title="t('editor.strikethrough')" :class="TOOL_CLASS" @mousedown.prevent @click="wrap('~~')">
           <span class="icon-[annon--text-strikethrough] size-4" aria-hidden="true" />
         </button>
-        <button type="button" :title="t('editor.inline_code')" :class="TOOL_CLASS" @click="wrap('`')">
+        <button type="button" :title="t('editor.inline_code')" :class="TOOL_CLASS" @mousedown.prevent @click="wrap('`')">
           <span class="icon-[annon--code] size-4" aria-hidden="true" />
         </button>
 
@@ -137,49 +146,49 @@ const fullscreen = ref(false)
 
         <button
           type="button" :title="t('editor.heading_1')" :class="[TOOL_CLASS, 'px-1.5 text-xs font-semibold']"
-          @click="prefixLines('# ')"
+          @mousedown.prevent @click="prefixLines('# ')"
         >
           H1
         </button>
         <button
           type="button" :title="t('editor.heading_2')" :class="[TOOL_CLASS, 'px-1.5 text-xs font-semibold']"
-          @click="prefixLines('## ')"
+          @mousedown.prevent @click="prefixLines('## ')"
         >
           H2
         </button>
         <button
           type="button" :title="t('editor.heading_3')" :class="[TOOL_CLASS, 'px-1.5 text-xs font-semibold']"
-          @click="prefixLines('### ')"
+          @mousedown.prevent @click="prefixLines('### ')"
         >
           H3
         </button>
 
         <span class="mx-1 h-4 w-px bg-secondary-200 dark:bg-secondary-700" aria-hidden="true" />
 
-        <button type="button" :title="t('editor.bullet_list')" :class="TOOL_CLASS" @click="prefixLines('- ')">
+        <button type="button" :title="t('editor.bullet_list')" :class="TOOL_CLASS" @mousedown.prevent @click="prefixLines('- ')">
           <span class="icon-[annon--list-unordered] size-4" aria-hidden="true" />
         </button>
-        <button type="button" :title="t('editor.numbered_list')" :class="TOOL_CLASS" @click="prefixLines('1. ')">
+        <button type="button" :title="t('editor.numbered_list')" :class="TOOL_CLASS" @mousedown.prevent @click="prefixLines('1. ')">
           <span class="icon-[annon--list-ordered] size-4" aria-hidden="true" />
         </button>
-        <button type="button" :title="t('editor.quote')" :class="TOOL_CLASS" @click="prefixLines('> ')">
+        <button type="button" :title="t('editor.quote')" :class="TOOL_CLASS" @mousedown.prevent @click="prefixLines('> ')">
           <span class="icon-[annon--quotes] size-4" aria-hidden="true" />
         </button>
-        <button type="button" :title="t('editor.code_block')" :class="TOOL_CLASS" @click="insertBlock(CODE_BLOCK, 4)">
+        <button type="button" :title="t('editor.code_block')" :class="TOOL_CLASS" @mousedown.prevent @click="insertBlock(CODE_BLOCK, 4)">
           <span class="icon-[annon--terminal] size-4" aria-hidden="true" />
         </button>
 
         <span class="mx-1 h-4 w-px bg-secondary-200 dark:bg-secondary-700" aria-hidden="true" />
 
-        <button type="button" :title="t('editor.link')" :class="TOOL_CLASS" @click="insertLink(false)">
+        <button type="button" :title="t('editor.link')" :class="TOOL_CLASS" @mousedown.prevent @click="insertLink(false)">
           <span class="icon-[annon--link-1] size-4" aria-hidden="true" />
         </button>
-        <button type="button" :title="t('editor.image')" :class="TOOL_CLASS" @click="insertLink(true)">
+        <button type="button" :title="t('editor.image')" :class="TOOL_CLASS" @mousedown.prevent @click="insertLink(true)">
           <span class="icon-[annon--image] size-4" aria-hidden="true" />
         </button>
         <button
           type="button" :title="t('editor.table')" :class="[TOOL_CLASS, 'px-1.5 text-xs font-medium']"
-          @click="insertBlock(TABLE, TABLE.length)"
+          @mousedown.prevent @click="insertBlock(TABLE, TABLE.length)"
         >
           {{ t('editor.table') }}
         </button>
@@ -219,7 +228,7 @@ const fullscreen = ref(false)
         class="w-full resize-y bg-white px-3 py-2 font-mono text-[13px] leading-relaxed text-secondary-900 placeholder:text-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:bg-secondary-950 dark:text-secondary-100"
         :class="[view === 'split' ? 'w-1/2' : '', fullscreen ? 'h-full resize-none' : '']"
         @input="emit('update:modelValue', ($event.target as HTMLTextAreaElement).value)"
-        @keydown.escape="fullscreen && (fullscreen = false)"
+        @keydown="onKeydown"
       />
       <div
         v-if="view !== 'edit'"
