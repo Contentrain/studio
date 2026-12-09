@@ -7,12 +7,13 @@ import { reportAgentToolError } from './alert'
 import type { MergeDecision, ToolScope, WriteSignals } from './approval-gate'
 import { decideMerge, savedEntryIds, toolRisk, unpublishedCount, writeSignals } from './approval-gate'
 import { getBrainCache } from './brain-cache'
-import type { ModelDefinition } from '@contentrain/types'
+import type { FieldDef, ModelDefinition } from '@contentrain/types'
 import type { AIMessage, AIContentBlock, AISystemBlock, AITool, AIUsage } from '~~/server/providers/ai'
 import type { ChatUIContext, AffectedResources, ProjectPhase } from '~~/server/utils/agent-types'
 import type { AgentPermissions } from '~~/server/utils/agent-permissions'
 import type { ExpandModelView } from '~~/server/utils/relation-expand'
-import { brainRefEntries, findInboundEntryRefs } from '~~/server/utils/relation-expand'
+import { brainRefEntries } from '~~/server/utils/relation-expand'
+import { describeInboundEntryRefs, describeInboundModelRefs, inboundEntryRefs, inboundModelRefs } from '~~/server/utils/delete-guards'
 import { DEFAULT_MAX_OUTPUT_TOKENS } from '../../shared/utils/ai-models'
 import { estimateContentTokens, markMessageTail } from './conversation-history'
 import type { PromptEstimate, TurnBudget } from './turn-budget'
@@ -26,6 +27,7 @@ import {
 } from './turn-budget'
 import type { LocatedValidationError } from './validation-format'
 import { formatValidationError, formatValidationErrors } from './validation-format'
+import { validationFixHints } from './validation-hints'
 import { isEntryWriteMode } from './content-engine/entry-mode'
 import type { TextEdit } from './content-engine/replace-text'
 import type { AttachmentPromotionContext, PromotedAttachment } from './attachment-promotion'
@@ -1018,7 +1020,17 @@ export async function executeToolWithAutoMerge(
         // error the agent must fix before retrying. (Mirrors the
         // copy_locale validation guard below.)
         if (!writeResult.validation.valid) {
-          result = { error: `${errorMessage('content.validation_failed')}: ${formatValidationErrors(writeResult.validation.errors)}` }
+          // What would be right, not only what is wrong — so the model fixes
+          // the payload and saves again in this turn instead of the next one.
+          const hints = validationFixHints(writeResult.validation.errors, {
+            fields: relFields as Record<string, FieldDef> | undefined,
+            entries: brainRefEntries(relBrain.content.get(`${modelId}:${locale}`)),
+            locale,
+          })
+          result = {
+            error: `${errorMessage('content.validation_failed')}: ${formatValidationErrors(writeResult.validation.errors)}`,
+            ...(hints.length > 0 ? { fix: hints, nextStep: 'Nothing was written. Apply every fix above and call save_content again now.' } : {}),
+          }
           break
         }
 
@@ -1131,23 +1143,13 @@ export async function executeToolWithAutoMerge(
         // only the fixed label before the ':' becomes the monitoring cause code.
         const entryIds = params.entryIds as string[]
         const refBrain = await getOrBuildBrainCache(git, contentRoot, projectId)
-        const referencesChecked = refBrain.models.has(modelId)
-        if (referencesChecked) {
-          const views: ExpandModelView[] = []
-          for (const [key, data] of refBrain.content) {
-            const m = key.slice(0, key.indexOf(':'))
-            const def = refBrain.models.get(m)
-            if (def?.fields) views.push({ modelId: m, fields: def.fields, entries: brainRefEntries(data) })
+        const { checked: referencesChecked, inbound } = inboundEntryRefs(refBrain, modelId, entryIds)
+        if (inbound.length > 0) {
+          result = {
+            error: `${errorMessage('content.entry_in_use')}: ${describeInboundEntryRefs(inbound)}`,
+            referencedBy: inbound,
           }
-          const inbound = findInboundEntryRefs(modelId, entryIds, views)
-          if (inbound.length > 0) {
-            const shown = inbound.slice(0, 20).map(r => `${r.model}.${r.ref} (${r.field}${r.label ? `, "${r.label}"` : ''}) → ${r.target}`)
-            result = {
-              error: `${errorMessage('content.entry_in_use')}: ${shown.join('; ')}${inbound.length > 20 ? ` +${inbound.length - 20} more` : ''}`,
-              referencedBy: inbound,
-            }
-            break
-          }
+          break
         }
         // Said out loud, not skipped silently: without the model in the content
         // brain there was nothing to check references against.
@@ -1976,24 +1978,10 @@ export async function executeToolWithAutoMerge(
         // Mirrors the save-time relation-integrity guard at the model level.
         // Best-effort — only runs when the brain knows the model.
         const delBrain = await getOrBuildBrainCache(git, contentRoot, projectId)
-        if (delBrain.models.has(modelId)) {
-          const delViews: ExpandModelView[] = []
-          const delTargetRefs = new Set<string>()
-          for (const [key, data] of delBrain.content) {
-            const m = key.slice(0, key.indexOf(':'))
-            if (m === modelId) {
-              for (const ref of brainRefEntries(data).keys()) delTargetRefs.add(ref)
-              continue
-            }
-            const def = delBrain.models.get(m)
-            if (def?.fields) delViews.push({ modelId: m, fields: def.fields, entries: brainRefEntries(data) })
-          }
-          const inbound = findInboundModelRefs(modelId, delTargetRefs, delViews)
-          if (inbound.length > 0) {
-            const list = inbound.slice(0, 10).map(r => `${r.model}.${r.ref} (${r.field})`).join(', ')
-            result = { error: `${errorMessage('content.model_in_use')}: ${list}${inbound.length > 10 ? ` +${inbound.length - 10} more` : ''}` }
-            break
-          }
+        const { inbound: modelInbound } = inboundModelRefs(delBrain, modelId)
+        if (modelInbound.length > 0) {
+          result = { error: `${errorMessage('content.model_in_use')}: ${describeInboundModelRefs(modelInbound)}` }
+          break
         }
 
         const writeResult = await engine.deleteModel(modelId, userEmail)

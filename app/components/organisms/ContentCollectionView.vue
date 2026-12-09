@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { RelationLabelMap } from '~/composables/useRelationLabels'
 import type { ScheduleWindow } from '~~/shared/utils/entry-schedule'
-import { activeModelMetaKey, getEntryTitleKey, getFieldTypeKey, getModelFieldsKey, getFieldLabelKey, getNestedFieldLabelsKey, getUserFieldIdsKey, relationLabelsKey, sendChatPromptKey } from '~/utils/injection-keys'
+import { activeModelMetaKey, getEntryTitleKey, getFieldTypeKey, getModelFieldsKey, getFieldLabelKey, getNestedFieldLabelsKey, getUserFieldIdsKey, relationLabelsKey } from '~/utils/injection-keys'
 
 const { t } = useContent()
 
@@ -13,11 +13,24 @@ const props = defineProps<{
   modelId?: string
   locale?: string
   editable?: boolean
+  /**
+   * Whether the caller's write access is known yet (see `useContentBrain`).
+   * Standalone (tests, older callers) it defaults to known.
+   */
+  accessState?: 'loading' | 'failed' | 'ready'
 }>()
 
 const emit = defineEmits<{
   saved: []
+  retryAccess: []
 }>()
+
+/**
+ * Row actions wait on access rather than disappearing: while it loads the slot
+ * shows a spinner, after a failed sync a retry. The pin waits too, so it is
+ * never left as the only control on a row that just could not tell yet.
+ */
+const accessKnown = computed(() => (props.accessState ?? 'ready') === 'ready')
 
 // Resolve an entry's status from the id-keyed collection meta map. The badge +
 // PATCH live in the shared MoleculesEntryStatusPicker (also used by documents).
@@ -229,7 +242,6 @@ const modelMeta = inject(activeModelMetaKey, computed(() => null))
 const getModelFields = inject(getModelFieldsKey, () => ({}))
 
 const { toggle, isPinned, startDrag, endDrag } = useChatContext()
-const sendChatPrompt = inject(sendChatPromptKey, () => { })
 
 // A pin button is a toggle, so the label has to name the direction it will go —
 // tooltip and `aria-label` both read from here so the two can never drift.
@@ -239,10 +251,26 @@ function pinLabel(kind: 'entry' | 'field', entryId: string, fieldId?: string) {
   return kind === 'entry' ? t('content.pin_entry') : t('content.pin_field')
 }
 
+// Delete goes through the content route behind a confirm — not a chat prompt,
+// so it costs no AI credits and keeps working when they have run out.
+const { deleteEntries, saving: deleting } = useContentEditor()
+const deleteTarget = ref<{ id: string, title: string } | null>(null)
+const deleteConfirmOpen = ref(false)
+
 function deleteEntry(entryId: string, entry: Record<string, unknown>) {
-  const title = getEntryTitle(entry, entryId.substring(0, 8))
-  const model = modelMeta.value?.name ?? ''
-  sendChatPrompt(`Delete entry "${title}" (ID: ${entryId}) from the ${model} model.`)
+  deleteTarget.value = { id: entryId, title: getEntryTitle(entry, entryId.substring(0, 8)) }
+  deleteConfirmOpen.value = true
+}
+
+async function confirmDeleteEntry() {
+  const target = deleteTarget.value
+  if (!target || !props.workspaceId || !props.projectId || !props.modelId) return
+  const ok = await deleteEntries(props.workspaceId, props.projectId, props.modelId, props.locale ?? 'en', [target.id])
+  if (!ok) return
+  deleteConfirmOpen.value = false
+  deleteTarget.value = null
+  await brain.invalidate(props.projectId)
+  await brain.sync(props.workspaceId, props.projectId)
 }
 
 // Modal edit state
@@ -366,6 +394,21 @@ function onFieldDragStart(e: DragEvent, entryId: string, fieldId: string, value:
           <span class="min-w-0 flex-1 truncate font-medium text-heading dark:text-secondary-100">
             {{ getEntryTitle(entry, String(entryId)) }}
           </span>
+          <!-- Access not known yet: hold the action slot instead of hiding it -->
+          <span
+            v-if="!editable && accessState === 'loading'"
+            class="icon-[annon--loader] size-3 shrink-0 animate-spin text-muted"
+            role="status" :aria-label="t('content.access_loading')" data-testid="entry-actions-loading"
+          />
+          <AtomsTooltip v-else-if="!editable && accessState === 'failed'" :text="t('content.access_load_error')">
+            <button
+              type="button" :aria-label="t('chat.retry')" data-testid="entry-actions-retry"
+              class="shrink-0 rounded-md p-0.5 text-danger-500 transition-colors hover:text-danger-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/50"
+              @click.prevent="emit('retryAccess')"
+            >
+              <span class="icon-[annon--alert-triangle] size-3" aria-hidden="true" />
+            </button>
+          </AtomsTooltip>
           <!-- Edit entry (modal) -->
           <AtomsTooltip v-if="editable" :text="t('content.edit_entry')">
             <button
@@ -388,7 +431,7 @@ function onFieldDragStart(e: DragEvent, entryId: string, fieldId: string, value:
           </AtomsTooltip>
           <!-- Pin entry. The label says what pinning does — attach the entry to
                the chat's context — because "pin" alone never told anyone. -->
-          <AtomsTooltip :text="pinLabel('entry', String(entryId))">
+          <AtomsTooltip v-if="accessKnown" :text="pinLabel('entry', String(entryId))">
             <button
               type="button" :aria-label="pinLabel('entry', String(entryId))"
               :aria-pressed="isPinned('entry', modelId ?? '', String(entryId))"
@@ -515,6 +558,19 @@ function onFieldDragStart(e: DragEvent, entryId: string, fieldId: string, value:
         {{ t('content.show_more') }}
       </AtomsBaseButton>
     </div>
+
+    <!-- Delete confirm -->
+    <MoleculesConfirmDeleteDialog
+      v-if="editable"
+      v-model:open="deleteConfirmOpen"
+      :title="t('content.delete_entry')"
+      :description="t('content.delete_entry_description', { title: deleteTarget?.title ?? '' })"
+      :confirm-text="t('content.delete_confirm_word')"
+      :confirm-label="t('content.delete_entry_confirm_label')"
+      :delete-label="t('content.delete_entry')"
+      :deleting="deleting"
+      @confirm="confirmDeleteEntry"
+    />
 
     <!-- Edit modal -->
     <OrganismsContentEditModal

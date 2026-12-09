@@ -2,7 +2,7 @@
 /**
  * Inline confirm in front of "delete model".
  *
- * Deleting a model is a chat prompt the agent runs at once, and on an
+ * Deleting a model runs at once (a direct DELETE, no chat turn), and on an
  * auto-merge project the model and all its content are gone on that one
  * click — from an unlabelled icon that sits where other panels keep "Edit
  * content". The first click arms it ("Delete model?"), only the second sends;

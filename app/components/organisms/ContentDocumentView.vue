@@ -2,7 +2,7 @@
 import type { RelationLabelMap } from '~/composables/useRelationLabels'
 import type { ScheduleWindow } from '~~/shared/utils/entry-schedule'
 import { marked } from 'marked'
-import { activeModelMetaKey, getFieldTypeKey, getModelFieldsKey, getFieldLabelKey, getNestedFieldLabelsKey, getUserFieldIdsKey, relationLabelsKey, sendChatPromptKey } from '~/utils/injection-keys'
+import { activeModelMetaKey, getFieldTypeKey, getModelFieldsKey, getFieldLabelKey, getNestedFieldLabelsKey, getUserFieldIdsKey, relationLabelsKey } from '~/utils/injection-keys'
 
 const props = defineProps<{
   entries: Array<{ slug: string, frontmatter: Record<string, unknown>, body: string }>
@@ -35,7 +35,6 @@ const getFieldLabel = inject(getFieldLabelKey, (fieldId: string) => fieldId)
 const getNestedFieldLabels = inject(getNestedFieldLabelsKey, () => undefined)
 const modelMeta = inject(activeModelMetaKey, computed(() => null))
 const getModelFields = inject(getModelFieldsKey, () => ({}))
-const sendChatPrompt = inject(sendChatPromptKey, () => {})
 const relationLabels = inject(relationLabelsKey, ref<RelationLabelMap>({}))
 
 const { toggle, isPinned, startDrag, endDrag } = useChatContext()
@@ -113,11 +112,28 @@ function onFieldDragStart(e: DragEvent, slug: string, fieldId: string, value: un
   })
 }
 
-// Delete entry via chat
+// Delete goes through the content route behind a confirm — not a chat prompt,
+// so it costs no AI credits and keeps working when they have run out. A
+// document is deleted in every locale together (the engine's rule).
+const brain = useContentBrain()
+const { deleteEntries, saving: deleting } = useContentEditor()
+const deleteTarget = ref<{ slug: string, title: string } | null>(null)
+const deleteConfirmOpen = ref(false)
+
 function deleteEntry(doc: { slug: string, frontmatter: Record<string, unknown> }) {
-  const title = (doc.frontmatter.title as string) || doc.slug
-  const model = modelMeta.value?.name ?? ''
-  sendChatPrompt(`Delete document "${title}" (slug: ${doc.slug}) from the ${model} model.`)
+  deleteTarget.value = { slug: doc.slug, title: (doc.frontmatter.title as string) || doc.slug }
+  deleteConfirmOpen.value = true
+}
+
+async function confirmDeleteEntry() {
+  const target = deleteTarget.value
+  if (!target || !props.workspaceId || !props.projectId || !props.modelId) return
+  const ok = await deleteEntries(props.workspaceId, props.projectId, props.modelId, props.locale ?? 'en', [target.slug])
+  if (!ok) return
+  deleteConfirmOpen.value = false
+  deleteTarget.value = null
+  await brain.invalidate(props.projectId)
+  await brain.sync(props.workspaceId, props.projectId)
 }
 
 // Modal edit state
@@ -303,6 +319,19 @@ function handleModalSaved() {
     </div>
 
     <!-- Edit modal -->
+    <!-- Delete confirm -->
+    <MoleculesConfirmDeleteDialog
+      v-if="editable"
+      v-model:open="deleteConfirmOpen"
+      :title="t('content.delete_entry')"
+      :description="t('content.delete_document_description', { title: deleteTarget?.title ?? '' })"
+      :confirm-text="t('content.delete_confirm_word')"
+      :confirm-label="t('content.delete_entry_confirm_label')"
+      :delete-label="t('content.delete_entry')"
+      :deleting="deleting"
+      @confirm="confirmDeleteEntry"
+    />
+
     <OrganismsContentEditModal
       v-if="editable && editModalEntryId"
       v-model:open="editModalOpen"

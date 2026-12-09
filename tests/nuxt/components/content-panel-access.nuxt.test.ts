@@ -48,3 +48,39 @@ describe('content panel write controls follow the role', () => {
     expect(hasEdit(await panelFor(editor, 'footer'))).toBe(false)
   })
 })
+
+describe('content panel while access is unknown', () => {
+  afterEach(() => {
+    useState<string | null>('brain-sync-error').value = null
+  })
+
+  const mountUnknown = () => mountSuspended(ContentPanel, {
+    props: {
+      snapshot,
+      snapshotLoading: false,
+      modelContent: { title: 'Ship it' },
+      modelContentKind: 'singleton',
+      modelContentLoading: false,
+      activeModelId: 'hero',
+      workspaceId: 'ws-1',
+      projectId: 'project-1',
+    },
+  })
+
+  it('says the sync failed and offers Retry, instead of looking locked', async () => {
+    useState<BrainSyncAccess | null>('brain-access').value = null
+    useState<string | null>('brain-sync-error').value = 'Content sync failed.'
+    useState('brain-syncing').value = false
+    const wrapper = await mountUnknown()
+
+    const banner = wrapper.find('[data-testid="content-access-error"]')
+    expect(banner.exists()).toBe(true)
+    expect(banner.findAll('button').some(b => b.text().includes('Retry'))).toBe(true)
+  })
+
+  it('shows no error while access is still loading', async () => {
+    useState<BrainSyncAccess | null>('brain-access').value = null
+    const wrapper = await mountUnknown()
+    expect(wrapper.find('[data-testid="content-access-error"]').exists()).toBe(false)
+  })
+})
