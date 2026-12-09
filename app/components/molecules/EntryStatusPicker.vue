@@ -22,14 +22,11 @@ const props = defineProps<{
   editable?: boolean
 }>()
 
-const emit = defineEmits<{
-  saved: []
-}>()
-
 const { t } = useContent()
 const toast = useToast()
 const { fetchBranches } = useBranches()
 const { isOwnerOrAdmin } = useWorkspaceRole()
+const { refreshAfterWrite } = useContentRefresh()
 
 // Statuses an Owner/Admin can set directly from the badge menu. Review-workflow
 // states (in_review/rejected) are produced by the review flow, not set here.
@@ -107,7 +104,12 @@ async function setStatus(newStatus: string) {
     }
     else
       toast.success(t('content.status_updated'))
-    emit('saved')
+    // The list re-syncs from here, not through a `saved` event. The PATCH
+    // takes seconds (commit, merge, advance); someone who went back to the
+    // overview meanwhile has unmounted this row, and Vue drops an unmounted
+    // component's emits, so the re-sync never ran and the list kept the old
+    // status until a full reload.
+    void refreshAfterWrite(props.workspaceId, props.projectId)
   }
   catch (e: unknown) {
     localStatus.value = previous

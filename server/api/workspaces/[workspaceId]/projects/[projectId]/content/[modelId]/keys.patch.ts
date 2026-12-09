@@ -73,7 +73,7 @@ export default defineEventHandler(async (event) => {
     const mergeResult = await engine.mergeBranch(result.branch)
     merged = mergeResult.merged
     pullRequestUrl = mergeResult.pullRequestUrl
-    invalidateBrainCache(projectId)
+    invalidateBrainCache(projectId, { afterWrite: mergeResult.merged })
   }
 
   // A rename writes the new key as much as it drops the old one.

@@ -94,7 +94,7 @@ export default defineEventHandler(async (event) => {
     const mergeResult = await engine.mergeBranch(result.branch)
     merged = mergeResult.merged
     pullRequestUrl = mergeResult.pullRequestUrl
-    invalidateBrainCache(projectId)
+    invalidateBrainCache(projectId, { afterWrite: mergeResult.merged })
   }
 
   // Track media usage (non-blocking, non-fatal)

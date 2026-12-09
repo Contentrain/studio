@@ -214,7 +214,7 @@ function handleModalSaved() {
             :schedule="(meta?.[doc.slug] as ScheduleWindow | undefined)"
             :entry-id="doc.slug"
             :workspace-id="workspaceId" :project-id="projectId" :model-id="modelId"
-            :locale="locale" :editable="editable" @saved="emit('saved')"
+            :locale="locale" :editable="editable"
           />
         </summary>
         <div class="space-y-3 px-5 pb-4 pt-1">

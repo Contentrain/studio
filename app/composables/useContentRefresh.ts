@@ -11,12 +11,18 @@
  */
 export function useContentRefresh() {
   const brain = useContentBrain()
-  const { refetchOpen } = useModelContent()
+  const { refetchOpen, holdReadsFor } = useModelContent()
 
   async function refreshAfterWrite(workspaceId: string | undefined, projectId: string | undefined) {
     if (!workspaceId || !projectId) return
-    await brain.invalidate(projectId)
-    await brain.sync(workspaceId, projectId)
+    // The user may leave the list and open the model again before the sync
+    // answers; that read waits for this one instead of reading the old copy.
+    const resync = (async () => {
+      await brain.invalidate(projectId)
+      await brain.sync(workspaceId, projectId)
+    })()
+    holdReadsFor(resync)
+    await resync
     await refetchOpen(projectId)
   }
 

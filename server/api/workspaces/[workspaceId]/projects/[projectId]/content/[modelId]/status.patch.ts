@@ -70,6 +70,6 @@ export default defineEventHandler(async (event) => {
   }
 
   const mergeResult = await engine.mergeBranch(writeResult.branch)
-  invalidateBrainCache(projectId)
+  invalidateBrainCache(projectId, { afterWrite: mergeResult.merged })
   return { merged: mergeResult.merged, workflow, status: body.status, entryIds: body.entryIds, statusChanges: writeResult.statusChanges }
 })

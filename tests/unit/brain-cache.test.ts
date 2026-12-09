@@ -224,6 +224,53 @@ describe('brain cache', () => {
     expect(git.getTree).toHaveBeenCalledTimes(1)
   })
 
+  it('after a merge, does not take the pre-write tree GitHub still answers with as current', async () => {
+    // Staging: status set to draft, merged, and the list's re-sync came back
+    // "published" — the tree read right after the merge was the old one.
+    let lagging = true
+    const git = createGit({
+      getTree: async () => [
+        { path: '.contentrain/config.json', sha: 'sha-config', type: 'blob' },
+        { path: '.contentrain/models/posts.json', sha: 'sha-model', type: 'blob' },
+        { path: '.contentrain/content/marketing/posts/en.json', sha: 'sha-content', type: 'blob' },
+        { path: '.contentrain/meta/marketing/posts/en.json', sha: lagging ? 'sha-meta' : 'sha-meta-v2', type: 'blob' },
+      ],
+    })
+    const baseRead = git.readFile.getMockImplementation()!
+    git.readFile.mockImplementation(async (path: string) =>
+      (!lagging && path === '.contentrain/meta/marketing/posts/en.json')
+        ? JSON.stringify({ entry1: { status: 'draft' }, entry2: { status: 'draft' } })
+        : baseRead(path),
+    )
+    const mod = await import('../../server/utils/brain-cache')
+    const before = await mod.getOrBuildBrainCache(git as never, '', 'project-lag')
+    mod.invalidateBrainCache('project-lag', { afterWrite: true })
+
+    // GitHub catches up between the first read and the retry.
+    const pending = mod.getOrBuildBrainCache(git as never, '', 'project-lag')
+    await vi.advanceTimersByTimeAsync(0)
+    lagging = false
+    await vi.advanceTimersByTimeAsync(400)
+    const after = await pending
+
+    expect(after.treeSha).not.toBe(before.treeSha)
+    expect((after.meta.get('posts:en') as Record<string, { status: string }>).entry1!.status).toBe('draft')
+    expect(mod.isBrainStale('project-lag')).toBe(false)
+  })
+
+  it('keeps the entry stale while the tree still has not moved after a merge', async () => {
+    const git = createGit()
+    const mod = await import('../../server/utils/brain-cache')
+    await mod.getOrBuildBrainCache(git as never, '', 'project-lag-2')
+    mod.invalidateBrainCache('project-lag-2', { afterWrite: true })
+
+    const pending = mod.getOrBuildBrainCache(git as never, '', 'project-lag-2')
+    await vi.advanceTimersByTimeAsync(1_200)
+    await pending
+    // The next sync reads the tree again instead of answering "unchanged".
+    expect(mod.isBrainStale('project-lag-2')).toBe(true)
+  })
+
   it('full-rebuilds off the default branch when contentrain is missing on a stale refresh', async () => {
     // When the contentrain branch is transiently gone (e.g. deleted by a
     // merge), a stale-cache refresh must not serve the old cached entry —

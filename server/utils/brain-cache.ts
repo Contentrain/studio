@@ -110,13 +110,33 @@ export function isBrainStale(projectId: string): boolean {
 }
 
 /**
+ * The tree each project's brain held when Studio's own write landed on
+ * `contentrain`, kept until a refresh reads a different tree.
+ *
+ * Right after a merge, GitHub can still answer `getTree('contentrain')` with
+ * the tree from before it. A brain that cached that answer as fresh sent the
+ * list's post-write re-sync the old status under a current-looking key, and
+ * nothing synced again until a full reload (staging: a status set to draft
+ * still read published). A refresh that reads the very tree the write
+ * replaced is not current, so it reads again, and if GitHub still lags, the
+ * entry stays stale so the next sync tries once more.
+ */
+const pendingWrites = new Map<string, { treeSha: string, at: number }>()
+/** How long after a write a refresh still distrusts the pre-write tree. */
+const WRITE_SETTLE_WINDOW_MS = 30_000
+/** Pauses between re-reads of a tree that has not moved yet after a write. */
+const WRITE_SETTLE_RETRY_MS = [400, 800]
+
+/**
  * Invalidate cache for a project. The entry is kept and marked stale so
  * the next access can refresh it incrementally (SHA diff) instead of
  * paying a full O(models × locales) rebuild.
  */
-export function invalidateBrainCache(projectId: string): void {
+export function invalidateBrainCache(projectId: string, options: { afterWrite?: boolean } = {}): void {
   const entry = brainCache.get(projectId)
-  if (entry) entry.stale = true
+  if (!entry) return
+  entry.stale = true
+  if (options.afterWrite) pendingWrites.set(projectId, { treeSha: entry.treeSha, at: Date.now() })
 }
 
 /**
@@ -126,6 +146,7 @@ export function invalidateBrainCache(projectId: string): void {
  */
 export function dropBrainCache(projectId: string): void {
   brainCache.delete(projectId)
+  pendingWrites.delete(projectId)
 }
 
 /**
@@ -268,7 +289,7 @@ export async function getOrBuildBrainCache(
 
   if (cached && cached.stale && !ttlExpired) {
     try {
-      return await dedupedBuild(projectId, () => refreshOrRebuild(git, contentRoot, projectId, cached))
+      return await dedupedBuild(projectId, () => refreshPastWrite(git, contentRoot, projectId, cached))
     }
     catch {
       // Git error mid-refresh — serve the stale entry rather than fail;
@@ -320,6 +341,35 @@ async function refreshOrRebuild(
   }
   const entry = await buildBrainSnapshot(git, contentRoot, projectId, cached)
   setBrainCache(projectId, entry)
+  return entry
+}
+
+/**
+ * Refresh a stale entry, without taking a tree from before Studio's own write
+ * for the current one (see `pendingWrites`).
+ */
+async function refreshPastWrite(
+  git: GitProvider,
+  contentRoot: string,
+  projectId: string,
+  cached: BrainCacheEntry,
+): Promise<BrainCacheEntry> {
+  let entry = await refreshOrRebuild(git, contentRoot, projectId, cached)
+  const write = pendingWrites.get(projectId)
+  if (!write) return entry
+  const settling = () => entry.treeSha === write.treeSha && Date.now() - write.at < WRITE_SETTLE_WINDOW_MS
+  for (const delay of WRITE_SETTLE_RETRY_MS) {
+    if (!settling()) break
+    await new Promise(resolve => setTimeout(resolve, delay))
+    entry = await refreshOrRebuild(git, contentRoot, projectId, entry)
+  }
+  if (settling()) {
+    // Still the pre-write tree: serve it, but do not let it stand as current.
+    entry.stale = true
+  }
+  else if (pendingWrites.get(projectId) === write) {
+    pendingWrites.delete(projectId)
+  }
   return entry
 }
 

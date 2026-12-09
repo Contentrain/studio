@@ -39,7 +39,25 @@ console.log('[brain-worker] Worker initialized, ready for messages')
 
 // --- Message Handler ---
 
-self.onmessage = async (event: MessageEvent) => {
+/**
+ * Writes to IndexedDB run one after another, and a sync older than one already
+ * received is skipped. `onmessage` is async, so two syncs used to interleave
+ * their awaits: the older answer could write its content and its key after
+ * the newer one, and the next load offered that older key.
+ */
+let writeQueue: Promise<void> = Promise.resolve()
+let latestSyncGeneration = 0
+
+self.onmessage = (event: MessageEvent) => {
+  const msg = event.data
+  if (msg?.type !== 'sync' && msg?.type !== 'invalidate') return handleMessage(event)
+  if (msg.type === 'sync' && typeof msg.generation === 'number')
+    latestSyncGeneration = Math.max(latestSyncGeneration, msg.generation)
+  writeQueue = writeQueue.then(() => handleMessage(event))
+  return writeQueue
+}
+
+async function handleMessage(event: MessageEvent) {
   const msg = event.data
   // eslint-disable-next-line no-console
   console.log('[brain-worker] Received message:', msg.type)
@@ -68,10 +86,11 @@ self.onmessage = async (event: MessageEvent) => {
 
       case 'sync': {
         const { payload, projectId } = msg
+        if (typeof msg.generation === 'number' && msg.generation < latestSyncGeneration) break
 
         if (payload.delta && !payload.config && !payload.models && !payload.content) {
           // No changes on the server. The search index is built from IndexedDB.
-          self.postMessage({ type: 'synced', treeSha: payload.treeSha, stats: null })
+          self.postMessage({ type: 'synced', treeSha: payload.treeSha, generation: msg.generation, stats: null })
           warmSearchIndex()
           break
         }
@@ -138,6 +157,7 @@ self.onmessage = async (event: MessageEvent) => {
         self.postMessage({
           type: 'synced',
           treeSha: payload.treeSha,
+          generation: msg.generation,
           stats: {
             models: payload.models ? Object.keys(payload.models).length : 0,
             entries: totalEntries,

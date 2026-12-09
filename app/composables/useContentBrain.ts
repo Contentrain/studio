@@ -86,6 +86,18 @@ let resolveWorkerReady: (() => void) | null = null
  */
 let networkApplied = false
 
+/**
+ * Every sync request gets the next number; only the newest answer may write
+ * the store, the key or the worker's cache. Two syncs overlap whenever a write
+ * re-syncs while another sync is out (the page's, another view's), and the
+ * one that answers last used to win even when it was sent first, putting the
+ * pre-write copy and its key back. `invalidate` raises the floor: an answer
+ * to a request sent before the write was invalidated describes the old tree.
+ */
+let syncGeneration = 0
+let appliedGeneration = 0
+let syncFloor = 0
+
 interface CachedSnapshot {
   config: ContentrainConfig | null
   models: ModelDefinition[]
@@ -217,6 +229,8 @@ export function useContentBrain() {
     sharedProjectId = null
     access.value = null
     networkApplied = false
+    appliedGeneration = 0
+    syncFloor = syncGeneration + 1
     clearSyncRetry()
     syncRetryAttempt = 0
     lastSyncTarget = null
@@ -273,6 +287,9 @@ export function useContentBrain() {
         break
 
       case 'synced':
+        // The worker finishes syncs in order but the main thread already set
+        // the key from the newest answer; an older one must not undo it.
+        if (typeof msg.generation === 'number' && msg.generation < appliedGeneration) break
         treeSha.value = msg.treeSha
         syncing.value = false
         ready.value = true
@@ -342,6 +359,15 @@ export function useContentBrain() {
     const superseded = () => import.meta.client && sharedProjectId !== projectId
     if (superseded()) return
 
+    const generation = ++syncGeneration
+    // A newer request went out, or the cache was invalidated after this one
+    // was sent: this answer is not the latest word. Only the last request
+    // clears `syncing`.
+    const outdated = () => generation < syncFloor || generation < appliedGeneration || generation !== syncGeneration
+    const settleOutdated = () => {
+      if (generation === syncGeneration) syncing.value = false
+    }
+
     try {
       const params = new URLSearchParams()
       const key = usableTreeSha(treeSha.value)
@@ -351,10 +377,15 @@ export function useContentBrain() {
         `/api/workspaces/${workspaceId}/projects/${projectId}/brain/sync?${params}`,
       )
       if (superseded()) return
+      if (outdated()) {
+        settleOutdated()
+        return
+      }
+      appliedGeneration = generation
 
       // Send sync payload to worker
       if (sharedWorker) {
-        sharedWorker.postMessage({ type: 'sync', payload: response, projectId })
+        sharedWorker.postMessage({ type: 'sync', payload: response, projectId, generation })
       }
 
       // Update reactive state from response (immediate, don't wait for worker)
@@ -389,6 +420,10 @@ export function useContentBrain() {
     }
     catch {
       if (superseded()) return
+      if (outdated()) {
+        settleOutdated()
+        return
+      }
       const { t } = useContent()
       syncError.value = t('content.sync_error')
       syncing.value = false
@@ -417,6 +452,8 @@ export function useContentBrain() {
   }
 
   async function invalidate(projectId: string) {
+    // Whatever is already on its way back was read before this write.
+    syncFloor = syncGeneration + 1
     if (sharedWorker) {
       sharedWorker.postMessage({ type: 'invalidate', projectId })
     }
